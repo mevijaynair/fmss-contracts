@@ -497,7 +497,27 @@ const padelInPot = db.prepare(
   "SELECT COUNT(*) c FROM kitty WHERE scope IN (SELECT id FROM padel_sessions)").get().c;
 ok('no padel session reached the kitty', padelInPot === 0, `${padelInPot} row(s)`);
 
-sectionDone(6);
+/* A guest keeps no account with the club, so their share is cash between them
+   and whoever booked. A debit against a balance they do not hold is a row no
+   screen can show and no total can include — money destroyed rather than
+   moved — and it is the one mistake that half a roster of guests makes easy. */
+const guestOnBalance = db.prepare(`
+  SELECT p.id FROM padel_players p JOIN players pl ON pl.id = p.player_id
+  WHERE pl.player_type = 'outside' AND (p.settle = 'balance' OR p.contract_id IS NOT NULL)`).all();
+ok('no guest was charged against a balance', guestOnBalance.length === 0,
+  `${guestOnBalance.length} guest share(s) pointed at an account`);
+
+/* Both legs of a share land on one contract, so both people must keep an
+   account there. A leg facing a ledger row that does not exist lands nowhere
+   and the pair stops cancelling. */
+const legWithoutLedger = db.prepare(`
+  SELECT t.id FROM transactions t WHERE t.id LIKE 't_padel_%'
+    AND NOT EXISTS (SELECT 1 FROM ledgers l
+      WHERE l.player_id = t.player_id AND l.contract_id = t.contract_id)`).all();
+ok('every padel leg lands on an account that exists', legWithoutLedger.length === 0,
+  legWithoutLedger.slice(0, 5).map(t => t.id).join(', '));
+
+sectionDone(8);
 
 if (padelSessions.length) {
   const owed = db.prepare(`SELECT COALESCE(SUM(amount), 0) n FROM padel_players

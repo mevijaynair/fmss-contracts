@@ -30,6 +30,11 @@
 //     Also nothing in the app: it is a debt between two people, and writing it
 //     into a balance would make the club a party to it. It is reported so the
 //     booker can chase it, and becomes 'paid' or 'balance' when it settles.
+//   - A GUEST plays on the same terms as anyone, and settles in cash — always
+//     'paid' or 'owes', never off a balance, because they keep none. Nothing
+//     they do reaches a ledger or the pot. Half the roster is guests, so this
+//     is the common case and not an exception: refusing them a game would have
+//     meant keeping padel on paper.
 //
 // Everything a session owns is rewritten from scratch on every save — delete
 // then insert, under deterministic ids — so an edit can never leave a stale
@@ -99,9 +104,12 @@ export const padelRepo = {
     const best = rows.slice().sort((a, b) =>
       (b.present_balance - a.present_balance)
       || String(a.contract_id).localeCompare(String(b.contract_id)))[0];
-    return best?.contract_id
-      || db.prepare('SELECT id FROM contracts ORDER BY sort, name LIMIT 1').get()?.id
-      || null;
+    // No fallback to "the first contract there is". A guest holds no ledger at
+    // all, and naming one anyway would write a debit against a balance that
+    // does not exist — a row no screen can show and no total can include, which
+    // is money quietly destroyed. Null means they have nothing to charge, and
+    // save() says so rather than guessing.
+    return best?.contract_id || null;
   },
 
   all({ from, to } = {}) {
@@ -266,12 +274,28 @@ export const padelRepo = {
         insPlayer.run(rowId, sessionId, p.player_id, p.needs_racket ? 1 : 0,
           settle, contractId, p.amount);
 
+        if (settle === 'balance' && isGuest(p.player_id)) {
+          throw new Error(`${playerName(p.player_id)} is a guest and keeps no balance`
+            + ' — settle their share in cash, paid or still owed');
+        }
         if (settle !== 'balance' || p.amount <= 0) continue;
         if (!booked_by) {
           throw new Error('Say who booked the court — a share off a balance has to be '
             + 'credited to whoever paid the venue');
         }
-        if (!contractId) throw new Error(`${p.player_name || p.player_id} has no balance to charge`);
+        if (!contractId) throw new Error(`${playerName(p.player_id)} has no balance to charge`);
+        // The credit has to land somewhere real. The booker is credited on the
+        // SAME contract the share came off (see below), so a booker who keeps no
+        // account there would be credited into a ledger that does not exist —
+        // the debit would land and the credit would vanish, which is the one way
+        // this feature could actually lose money. Seven members hold only one of
+        // the two contracts, so this is reachable, not theoretical.
+        if (!holdsLedger(booked_by, contractId)) {
+          throw new Error(`${playerName(booked_by)} keeps no balance on `
+            + `${contractName(contractId)}, so ${playerName(p.player_id)}'s share `
+            + 'cannot be credited there — pick another of their balances, '
+            + 'or settle it in cash');
+        }
 
         const where = `${court ? `${court}, ` : ''}${date}`;
         // Two rows, not one. A debit with no matching credit is money leaving
@@ -349,3 +373,19 @@ function playerName(id) {
   return db.prepare('SELECT name FROM players WHERE id = ?').get(id)?.name || 'somebody';
 }
 const bookerName = playerName;
+
+function contractName(id) {
+  return db.prepare('SELECT name FROM contracts WHERE id = ?').get(id)?.name || id;
+}
+
+/** Someone from outside the club: plays, pays cash, keeps no account. */
+function isGuest(id) {
+  return db.prepare('SELECT player_type FROM players WHERE id = ?').get(id)?.player_type
+    === 'outside';
+}
+
+/** Whether this player actually keeps an account on this contract. */
+function holdsLedger(playerId, contractId) {
+  return !!db.prepare('SELECT 1 FROM ledgers WHERE player_id = ? AND contract_id = ?')
+    .get(playerId, contractId);
+}

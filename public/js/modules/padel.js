@@ -51,6 +51,20 @@ function splitEvenly(total, n) {
   });
 }
 
+// Which accounts each player actually keeps, player id -> Set of contract ids.
+// Loaded with the form, because two of the questions it answers cannot be
+// guessed from the roster: a guest keeps none at all, and seven members keep
+// only one of the two. A share can only come off an account its owner holds,
+// and can only be credited to a booker who holds the same one.
+let holds = new Map();
+
+const isGuest = (id) =>
+  ((store.players || []).find(p => p.id === id)?.player_type || 'regular') === 'outside';
+
+// What a guest may do: cash, settled or not. Never a balance — they keep none,
+// and the club is not a party to what they owe whoever booked.
+const CASH_ONLY = ['paid', 'owes'];
+
 // What is being edited. Held here rather than read back off the form on every
 // keystroke: the tick boxes and the selects all change the split, and rebuilding
 // the rows from the DOM they are inside is how a half-typed figure gets lost.
@@ -61,6 +75,24 @@ const SETTLE = [
   ['paid', 'paid on the day'],
   ['owes', 'owes it still'],
 ];
+
+/**
+ * The ways this person could settle. Everyone can hand over cash; credit needs
+ * an account they and the booker BOTH keep, since both legs land on the same
+ * one. A guest keeps none, and when a guest books, nobody can pay by balance —
+ * so the option is not offered rather than offered and refused on save.
+ */
+const settleFor = (playerId, booker) => (fundsFor(playerId, booker).length
+  ? SETTLE : SETTLE.filter(([v]) => CASH_ONLY.includes(v)));
+
+/**
+ * Which accounts a share could come off: ones the payer keeps AND the booker
+ * keeps too. Both legs land on the same contract, so an account only one of
+ * them holds would credit a ledger that does not exist.
+ */
+const fundsFor = (playerId, booker) => (playerId === booker ? [] :
+  (store.contracts || []).filter(c =>
+    holds.get(playerId)?.has(c.id) && holds.get(booker)?.has(c.id)));
 
 /** The share each person carries, recomputed from the draft as it stands. */
 function priced() {
@@ -79,44 +111,78 @@ function priced() {
 
 const nameOf = (id) => (store.players || []).find(p => p.id === id)?.name || 'somebody';
 
-/** The people who could still be added — padel is members only, no guests. */
+/**
+ * Who could still be added. Everyone, guests included — half the roster is
+ * guests and padel is four people on a court, not a contract. A guest settles
+ * in cash with whoever booked and touches no balance; the row says so rather
+ * than offering a choice that would be refused.
+ */
 function addOptions() {
   const taken = new Set(draft.players.map(p => p.player_id));
-  return (store.players || [])
-    .filter(p => !taken.has(p.id) && (p.player_type || 'regular') !== 'outside')
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  const of = (list, label) => (list.length
+    ? `<optgroup label="${label}">${list.map(p =>
+      `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</optgroup>` : '');
+  const free = (store.players || []).filter(p => !taken.has(p.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return of(free.filter(p => !isGuest(p.id)), 'Members')
+    + of(free.filter(p => isGuest(p.id)), 'Guests');
 }
 
 function renderRows() {
   const host = $('pdRows');
   if (!host) return;
-  const rows = priced();
   const booker = draft.booked_by;
+
+  // A share can only come off an account both of them keep. Somebody set to
+  // pay by balance who shares none with whoever booked is not a choice the
+  // form can honour — it is a session that cannot be saved — so it drops to
+  // the cautious reading, still owed, and the summary says it happened. The
+  // commonest way in is a guest booking the court: nobody can pay a guest by
+  // balance, because there is no account to credit.
+  let moved = 0;
+  for (const p of draft.players) {
+    if (p.player_id === booker || p.settle !== 'balance') continue;
+    if (fundsFor(p.player_id, booker).length) continue;
+    p.settle = 'owes';
+    p.contract_id = null;
+    moved++;
+  }
+  const rows = priced();
 
   host.innerHTML = rows.map(p => {
     const isBooker = p.player_id === booker;
+    const guest = isGuest(p.player_id);
+    const funds = guest || isBooker ? [] : fundsFor(p.player_id, booker);
     return `
     <div class="charge-row" data-player="${esc(p.player_id)}">
       <div class="cr-name">${esc(nameOf(p.player_id))}${
-  isBooker ? ' <span class="tag">booked it</span>' : ''}</div>
+  isBooker ? ' <span class="tag">booked it</span>' : ''}${
+  guest ? ' <span class="tag tag-due">guest</span>' : ''}</div>
       <div class="cr-settles">${isBooker
     ? `<span class="hint" title="They paid the venue, so their own share is settled by that. Charging them and crediting them the same figure would be two rows that cancel.">paid the court</span>`
     : `<select class="pd-settle" data-player="${esc(p.player_id)}"
-         title="Off a balance moves credit to whoever booked. The other two are cash between the pair of you and touch nothing here.">
-        ${SETTLE.map(([v, l]) => `<option value="${v}"${p.settle === v ? ' selected' : ''}>${l}</option>`).join('')}
+         title="${guest
+    ? 'A guest keeps no balance here, so their share is cash with whoever booked — settled on the day, or still owed.'
+    : 'Off a balance moves credit to whoever booked. The other two are cash between the pair of you and touch nothing here.'}">
+        ${settleFor(p.player_id, booker).map(([v, l]) =>
+    `<option value="${v}"${p.settle === v ? ' selected' : ''}>${l}</option>`).join('')}
       </select>`}</div>
       <div class="cr-amount num" ${p.racket_share
     ? `title="${fils(p.court_share)} of the court and ${fils(p.racket_share)} of the rackets"` : ''}>
         <strong>${fils(p.amount)}</strong>${
   p.racket_share ? `<span class="hint"> +${fils(p.racket_share)} racket</span>` : ''}</div>
       <div class="cr-cell" data-label="From">${isBooker || p.settle !== 'balance'
-    ? '<span class="hint">—</span>'
-    : `<select class="pd-fund" data-player="${esc(p.player_id)}"
-           title="Which of their balances it comes off. Starts on whichever holds the most.">
-          ${(store.contracts || []).map(c => `<option value="${esc(c.id)}"${
+    ? `<span class="hint"${guest
+      ? ' title="A guest keeps no account with the club — settle it between yourselves"' : ''
+    }>${guest ? 'cash with the booker' : '—'}</span>`
+    : funds.length
+      ? `<select class="pd-fund" data-player="${esc(p.player_id)}"
+           title="Which of their balances it comes off. Starts on whichever holds the most, and lists only the accounts whoever booked keeps too — the credit has to land somewhere real.">
+          ${funds.map(c => `<option value="${esc(c.id)}"${
   c.id === p.contract_id ? ' selected' : ''}>from ${esc(c.name)}</option>`).join('')}
-        </select>`}</div>
+        </select>`
+      : `<span class="hint" style="color:var(--danger)"
+           title="They share no account with whoever booked, so there is nothing to move the credit into. Settle this one in cash.">no shared account</span>`}</div>
       <div class="cr-cell" data-label="Racket">
         <label class="hint" title="Hired a racket, so a share of the racket money is theirs">
           <input type="checkbox" class="pd-racket" data-player="${esc(p.player_id)}"
@@ -145,7 +211,10 @@ function renderRows() {
        ${draft.racket_total ? `(court ${fils(draft.court_fee)} + rackets ${fils(draft.racket_total)})` : ''}
        ${allocated === cost ? '' : `<span style="color:var(--danger)">— the shares come to ${fils(allocated)}</span>`}
        ${booker ? `· <strong>${fils(toBooker)}</strong> comes off balances to ${esc(nameOf(booker))}` : ''}
-       ${cash ? `· <strong>${fils(cash)}</strong> still owed to them in cash` : ''}`
+       ${cash ? `· <strong>${fils(cash)}</strong> still owed to them in cash` : ''}
+       ${moved ? `<div class="hint" style="margin-top:.35rem">${moved} share(s) keep no
+         account in common with ${esc(nameOf(booker))}, so they are down as cash between
+         you${isGuest(booker) ? ' — a guest holds no balance for the credit to land in' : ''}.</div>` : ''}`
     : 'Add whoever played and the court splits between them.';
 
   $('pdAdd').innerHTML = `<option value="">Add somebody…</option>${addOptions()}`;
@@ -154,6 +223,13 @@ function renderRows() {
   host.querySelectorAll('.pd-settle').forEach(el => el.addEventListener('change', () => {
     const p = draft.players.find(x => x.player_id === el.dataset.player);
     p.settle = el.value;
+    // The account they were on may not be one the booker keeps. Land on the
+    // first that both of them hold, so the row is never showing a choice that
+    // the server is going to refuse.
+    if (p.settle === 'balance') {
+      const funds = fundsFor(p.player_id, draft.booked_by);
+      if (!funds.some(c => c.id === p.contract_id)) p.contract_id = funds[0]?.id || null;
+    }
     renderRows();
   }));
   host.querySelectorAll('.pd-fund').forEach(el => el.addEventListener('change', () => {
@@ -173,8 +249,11 @@ function renderRows() {
     draft.booked_by = el.dataset.player;
     const old = draft.players.find(p => p.player_id === was);
     if (old && was !== draft.booked_by) {
-      old.settle = 'balance';
-      old.contract_id = old.contract_id || await defaultContract(was);
+      // A guest goes back to owing cash, not to a balance they do not keep:
+      // sending them through 'balance' first only for the rule below to push
+      // them off it again reports a correction that never really happened.
+      old.settle = isGuest(was) ? 'owes' : 'balance';
+      old.contract_id = isGuest(was) ? null : (old.contract_id || await defaultContract(was));
     }
     renderRows();
   }));
@@ -199,7 +278,7 @@ async function defaultContract(playerId) {
   }
 }
 
-function sessionForm(existing) {
+async function sessionForm(existing) {
   draft = existing
     ? {
       id: existing.id,
@@ -220,6 +299,17 @@ function sessionForm(existing) {
       date: new Date().toISOString().slice(0, 10),
       court: '', court_fee: 0, racket_total: 0, booked_by: null, notes: '', players: [],
     };
+
+  // A share can only come off an account its owner keeps, and only be credited
+  // to a booker who keeps the same one, so the form needs to know who keeps
+  // what before it can offer the choice honestly.
+  holds = new Map();
+  try {
+    for (const l of await api.get('/ledgers')) {
+      if (!holds.has(l.player_id)) holds.set(l.player_id, new Set());
+      holds.get(l.player_id).add(l.contract_id);
+    }
+  } catch { /* the server refuses anything that does not add up anyway */ }
 
   openModal(existing ? `Padel · ${fmtDate(existing.date)}` : 'New padel session', `
     <div class="gw-detail">
@@ -282,10 +372,10 @@ function sessionForm(existing) {
   $('pdAdd').addEventListener('change', async (e) => {
     const id = e.target.value;
     if (!id) return;
-    draft.players.push({
-      player_id: id, needs_racket: false, settle: 'balance',
-      contract_id: await defaultContract(id),
-    });
+    draft.players.push(isGuest(id)
+      ? { player_id: id, needs_racket: false, settle: 'owes', contract_id: null }
+      : { player_id: id, needs_racket: false, settle: 'balance',
+        contract_id: await defaultContract(id) });
     // The first person added booked it, until somebody says otherwise. It is
     // right more often than not and it means the Save button is live from the
     // start instead of refusing with a message about a radio nobody saw.
@@ -370,7 +460,7 @@ async function render() {
     </div>`;
 
   const open = async (id) => {
-    try { sessionForm(await api.get(`/padel/${id}`)); }
+    try { await sessionForm(await api.get(`/padel/${id}`)); }
     catch (e) { toast(e.message, true); }
   };
   host.querySelectorAll('tr[data-open]').forEach(tr =>
@@ -378,7 +468,9 @@ async function render() {
 }
 
 export function initPadel() {
-  $('pdNew')?.addEventListener('click', () => sessionForm(null));
+  $('pdNew')?.addEventListener('click', () => {
+    sessionForm(null).catch(e => toast(e.message, true));
+  });
 }
 
 export function loadPadel() {

@@ -48,10 +48,19 @@ ledger('ben', 'mon', 500); ledger('ben', 'sat', 20);
 ledger('chris', 'mon', 400); ledger('chris', 'sat', 0);
 ledger('dan', 'mon', 300); ledger('dan', 'sat', 0);
 
+// Half the real roster is guests, and seven members keep only one of the two
+// accounts, so both belong in the fixture rather than in a footnote.
+db.prepare("INSERT INTO players (id,name,player_type,created_at) VALUES ('gus','Gus','outside',datetime('now'))").run();
+db.prepare("INSERT INTO players (id,name,created_at) VALUES ('sat_only','Sam',datetime('now'))").run();
+ledger('sat_only', 'sat', 200);
+
 const balance = (p, c) => r2(ledgersRepo.forPlayer(p)
   .find(l => l.contract_id === c)?.present_balance ?? 0);
-const clubTotal = () => r2(['ali', 'ben', 'chris', 'dan']
-  .flatMap(p => ledgersRepo.forPlayer(p))
+// Every player, not a list written by hand: the whole point of the figure is
+// that nothing leaks out of it, and a name left off the list is exactly how a
+// leak would go unnoticed.
+const clubTotal = () => r2(db.prepare('SELECT id FROM players').all()
+  .flatMap(p => ledgersRepo.forPlayer(p.id))
   .reduce((s, l) => s + l.present_balance, 0));
 const kittyTotal = () => r2(db.prepare(
   "SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount ELSE -amount END),0) n FROM kitty").get().n);
@@ -185,6 +194,82 @@ test('two sessions on one night are two sessions, not one overwritten', () => {
   assert.equal(padelRepo.all({ from: '2026-11-28', to: '2026-11-28' }).length, 2);
   padelRepo.remove(a.id);
   padelRepo.remove(b.id);
+});
+
+
+test('a guest plays, and their share never reaches a balance or the pot', () => {
+  const before = { club: clubTotal(), kitty: kittyTotal() };
+  const s = padelRepo.save(four({ players: [
+    { player_id: 'ali' },
+    { player_id: 'ben', settle: 'balance', contract_id: 'mon' },
+    { player_id: 'chris', settle: 'balance', contract_id: 'mon' },
+    { player_id: 'gus', settle: 'owes' },
+  ] }));
+  const gus = s.players.find(p => p.player_id === 'gus');
+  assert.equal(gus.amount, 30, 'a guest pays the same share as anybody');
+  assert.equal(gus.contract_id, null, 'and it is attached to no account');
+  assert.equal(s.allocated, 120, 'the court is still split to the fils');
+  assert.equal(clubTotal(), before.club);
+  assert.equal(kittyTotal(), before.kitty);
+  assert.equal(db.prepare(
+    "SELECT COUNT(*) n FROM transactions WHERE player_id = 'gus'").get().n, 0);
+  padelRepo.remove(s.id);
+});
+
+test('a guest cannot be asked to settle off a balance they do not keep', () => {
+  assert.throws(() => padelRepo.save(four({ players: [
+    { player_id: 'ali' },
+    { player_id: 'ben', settle: 'balance', contract_id: 'mon' },
+    { player_id: 'chris', settle: 'balance', contract_id: 'mon' },
+    { player_id: 'gus', settle: 'balance', contract_id: 'mon' },
+  ] })), /guest and keeps no balance/i);
+  assert.equal(db.prepare(
+    "SELECT COUNT(*) n FROM transactions WHERE player_id = 'gus'").get().n, 0);
+});
+
+test('a guest can book the court, so long as nobody is paying by balance', () => {
+  const before = clubTotal();
+  const s = padelRepo.save(four({ booked_by: 'gus', players: [
+    { player_id: 'gus' },
+    { player_id: 'ben', settle: 'paid' },
+    { player_id: 'chris', settle: 'owes' },
+    { player_id: 'dan', settle: 'paid' },
+  ] }));
+  assert.equal(s.off_balances, 0);
+  assert.equal(clubTotal(), before, 'the whole night happened outside the club');
+  padelRepo.remove(s.id);
+
+  // But a share off a balance has to be credited somewhere real, and a guest
+  // has nowhere. This is the case that would otherwise land the debit and lose
+  // the credit.
+  assert.throws(() => padelRepo.save(four({ booked_by: 'gus', players: [
+    { player_id: 'gus' },
+    { player_id: 'ben', settle: 'balance', contract_id: 'mon' },
+  ] })), /keeps no balance on/i);
+  assert.equal(clubTotal(), before);
+});
+
+test('a share cannot be credited into an account the booker does not keep', () => {
+  const before = clubTotal();
+  // Sam keeps a Saturdays account and nothing on Mon/Thu, so a Mon/Thu share
+  // paid to Sam would debit one ledger and credit one that does not exist.
+  assert.throws(() => padelRepo.save(four({ booked_by: 'sat_only', players: [
+    { player_id: 'sat_only' },
+    { player_id: 'ben', settle: 'balance', contract_id: 'mon' },
+  ] })), /keeps no balance on Mon\/Thu/i);
+  assert.equal(clubTotal(), before);
+  // The same pair on the account they share is fine.
+  const s = padelRepo.save(four({ booked_by: 'sat_only', players: [
+    { player_id: 'sat_only' },
+    { player_id: 'ben', settle: 'balance', contract_id: 'sat' },
+  ] }));
+  assert.equal(clubTotal(), before);
+  padelRepo.remove(s.id);
+});
+
+test('a guest is never handed a default balance to charge', () => {
+  assert.equal(padelRepo.richestContract('gus'), null);
+  assert.equal(padelRepo.richestContract('sat_only'), 'sat');
 });
 
 test.after(() => {
