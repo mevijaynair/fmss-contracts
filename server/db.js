@@ -1293,6 +1293,26 @@ export function initSchema() {
       }
     },
 
+    // padel: how the court fee was arrived at, rather than just what it was.
+    //
+    // A court is priced by the hour and the club plays one hour some weeks and
+    // an hour and a half others, occasionally on two courts at once. Storing
+    // only the total meant retyping the arithmetic every week and losing the
+    // one fact worth keeping: what that venue charges per hour. Kept beside the
+    // total rather than instead of it — the total stays the figure the money is
+    // built on, because a venue that charges something odd one night must not
+    // be overruled by a multiplication.
+    () => {
+      try {
+        const cols = db.prepare('PRAGMA table_info(padel_sessions)').all();
+        if (cols.length && !cols.some(c => c.name === 'hours')) {
+          db.exec('ALTER TABLE padel_sessions ADD COLUMN hours REAL NOT NULL DEFAULT 1');
+          db.exec('ALTER TABLE padel_sessions ADD COLUMN courts INTEGER NOT NULL DEFAULT 1');
+          db.exec('ALTER TABLE padel_sessions ADD COLUMN rate_per_hour REAL NOT NULL DEFAULT 0');
+        }
+      } catch { /* the table arrives with these columns on a fresh install */ }
+    },
+
     // padel: a court booked by one person and split between whoever turned up.
     //
     // Deliberately NOT a contract with gameweeks. Football and padel look alike
@@ -1314,6 +1334,11 @@ export function initSchema() {
           date          TEXT NOT NULL,
           court         TEXT NOT NULL DEFAULT '',
           court_fee     REAL NOT NULL DEFAULT 0,
+          -- How that total was arrived at: a court is priced by the hour, the
+          -- club plays one or one and a half, and now and then on two courts.
+          hours         REAL NOT NULL DEFAULT 1,
+          courts        INTEGER NOT NULL DEFAULT 1,
+          rate_per_hour REAL NOT NULL DEFAULT 0,
           racket_total  REAL NOT NULL DEFAULT 0,
           booked_by     TEXT REFERENCES players(id),
           notes         TEXT NOT NULL DEFAULT '',

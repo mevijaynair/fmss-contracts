@@ -988,6 +988,10 @@ r.post('/admin/import/results', wrap((req) => {
 // every other thing that moves a balance.
 r.get('/padel', wrap((req) => padelRepo.all({ from: req.query.from, to: req.query.to })));
 r.get('/padel/outstanding', wrap(() => padelRepo.outstanding()));
+// Where the club has played and who usually plays — both read off the
+// sessions themselves, so the lists keep themselves up to date.
+r.get('/padel/venues', wrap((req) => { requirePadelAdmin(req); return padelRepo.venues(); }));
+r.get('/padel/regulars', wrap((req) => { requirePadelAdmin(req); return padelRepo.regulars(); }));
 // Where everybody stands, for the sheet that goes to the group. Members see it
 // for the same reason they see the football one: it is their own money, and a
 // figure you can only be told is a figure you cannot check. The balances it

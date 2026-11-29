@@ -1277,6 +1277,29 @@ td.rep-out { background: color-mix(in srgb, var(--danger) 14%, transparent); }
   border-color: var(--accent);
   background: var(--bg-card); }
 
+/* A row of names you tap. The same five people play padel most weeks and the
+   same two or three hire rackets, so the fast path is a name already on screen
+   rather than a dropdown opened five times. On by default is never assumed —
+   every chip starts off and says so. */
+.pd-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;
+  margin: 0 0 0.8rem; }
+.pd-chips:empty { margin: 0; }
+.pd-chip { font: inherit; font-size: 0.82rem; cursor: pointer;
+  padding: 0.32rem 0.7rem; border-radius: 999px;
+  border: 1px solid var(--border-color); background: var(--bg-card);
+  color: var(--text-muted); }
+.pd-chip:hover { border-color: var(--accent); color: var(--text-main); }
+/* In the session. A tick as well as the colour, so it does not rest on hue
+   alone for anybody who cannot separate the two. */
+.pd-chip.is-on { font-weight: 600; color: var(--sport-on-soft);
+  border-color: color-mix(in srgb, var(--sport-on-soft) 45%, transparent);
+  background: color-mix(in srgb, var(--sport-on-soft) 12%, var(--bg-card)); }
+/* The tick itself is written into the label in padel.js, not conjured here:
+   a CSS escape for it is one stray backslash away from printing its own
+   hex digits, and this has to read correctly to somebody who cannot
+   separate the two colours. */
+.pd-chip.is-all { border-style: dashed; }
+
 .panel-scroll { max-height: 220px; overflow-y: auto; margin-top: 0.7rem; }
 
 /* --- One player's charge inside a game panel ---

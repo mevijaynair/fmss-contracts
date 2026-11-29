@@ -84,7 +84,9 @@ const onDay = (date) => (/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))
   : new Date().toISOString());
 
 const sessionRow = (s) => s && ({ ...s, court_fee: Number(s.court_fee) || 0,
-  racket_total: Number(s.racket_total) || 0 });
+  racket_total: Number(s.racket_total) || 0,
+  hours: Number(s.hours) || 1, courts: Number(s.courts) || 1,
+  rate_per_hour: Number(s.rate_per_hour) || 0 });
 
 export const padelRepo = {
   /**
@@ -110,6 +112,61 @@ export const padelRepo = {
     // is money quietly destroyed. Null means they have nothing to charge, and
     // save() says so rather than guessing.
     return best?.contract_id || null;
+  },
+
+  /**
+   * The places the club has played, newest first, each with what it charged.
+   *
+   * Built from the sessions themselves rather than a list somebody maintains:
+   * a venue list that has to be kept up to date is a venue list that is out of
+   * date. Typing a new name once is all it takes to add it, and picking it
+   * again brings back what it cost per hour last time — which is the only
+   * thing anybody would have had to remember.
+   */
+  venues() {
+    return db.prepare(`
+      SELECT s.court AS name, COUNT(*) AS times, MAX(s.date) AS last_played,
+             (SELECT s2.rate_per_hour FROM padel_sessions s2
+               WHERE s2.court = s.court AND s2.rate_per_hour > 0
+               ORDER BY s2.date DESC, s2.created_at DESC LIMIT 1) AS rate_per_hour,
+             (SELECT s3.hours FROM padel_sessions s3 WHERE s3.court = s.court
+               ORDER BY s3.date DESC, s3.created_at DESC LIMIT 1) AS hours,
+             (SELECT s4.courts FROM padel_sessions s4 WHERE s4.court = s.court
+               ORDER BY s4.date DESC, s4.created_at DESC LIMIT 1) AS courts
+      FROM padel_sessions s WHERE TRIM(s.court) <> ''
+      GROUP BY s.court ORDER BY last_played DESC`).all();
+  },
+
+  /**
+   * Who to offer first when building a session.
+   *
+   * Whoever plays padel most, which on the first night is nobody — so it falls
+   * back to who has been turning up to the football lately. A list of names
+   * written into the code would be right this month and wrong by March, and
+   * nobody would think to come and change it.
+   */
+  regulars(limit = 8) {
+    const played = db.prepare(`
+      SELECT p.player_id AS id, COUNT(*) AS n FROM padel_players p
+      JOIN players pl ON pl.id = p.player_id
+      WHERE COALESCE(pl.player_type, 'regular') <> 'outside'
+      GROUP BY p.player_id ORDER BY n DESC LIMIT ?`).all(limit);
+    const out = played.map(r => ({ id: r.id, sessions: r.n }));
+    if (out.length >= limit) return out;
+
+    const have = new Set(out.map(r => r.id));
+    const recent = db.prepare(`
+      SELECT ch.player_id AS id, COUNT(*) AS n FROM charges ch
+      JOIN gameweeks g ON g.id = ch.gameweek_id
+      JOIN players pl ON pl.id = ch.player_id
+      WHERE g.historical = 0 AND COALESCE(pl.player_type, 'regular') <> 'outside'
+        AND g.date >= date('now', '-60 days')
+      GROUP BY ch.player_id ORDER BY n DESC LIMIT ?`).all(limit * 2);
+    for (const r of recent) {
+      if (out.length >= limit) break;
+      if (!have.has(r.id)) out.push({ id: r.id, sessions: 0 });
+    }
+    return out;
   },
 
   all({ from, to } = {}) {
@@ -196,6 +253,7 @@ export const padelRepo = {
   save(payload = {}, { createdBy = null } = {}) {
     const {
       id, date, court = '', court_fee = 0, racket_total = 0,
+      hours = 1, courts = 1, rate_per_hour = 0,
       booked_by = null, notes = '', players = [],
     } = payload;
 
@@ -212,6 +270,9 @@ export const padelRepo = {
     if (Number(court_fee) < 0 || Number(racket_total) < 0) {
       throw new Error('A cost cannot be negative');
     }
+    const hrs = Number(hours) > 0 ? Math.round(Number(hours) * 100) / 100 : 1;
+    const cts = Number(courts) > 0 ? Math.round(Number(courts)) : 1;
+    const rate = Number(rate_per_hour) > 0 ? round2(rate_per_hour) : 0;
     if (booked_by && !seen.has(booked_by)) {
       // Not a rule of the world — somebody can book a court they do not play on
       // — but it is nearly always a mis-click, and the alternative is a session
@@ -239,15 +300,17 @@ export const padelRepo = {
       const existing = db.prepare('SELECT id FROM padel_sessions WHERE id = ?').get(sessionId);
       if (existing) {
         db.prepare(`UPDATE padel_sessions SET date=?, court=?, court_fee=?, racket_total=?,
-          booked_by=?, notes=? WHERE id=?`)
+          hours=?, courts=?, rate_per_hour=?, booked_by=?, notes=? WHERE id=?`)
           .run(date, String(court || '').trim(), round2(court_fee), round2(racket_total),
-            booked_by || null, String(notes || '').trim(), sessionId);
+            hrs, cts, rate, booked_by || null, String(notes || '').trim(), sessionId);
       } else {
         db.prepare(`INSERT INTO padel_sessions
-          (id, date, court, court_fee, racket_total, booked_by, notes, created_at)
-          VALUES (?,?,?,?,?,?,?,?)`)
+          (id, date, court, court_fee, racket_total, hours, courts, rate_per_hour,
+           booked_by, notes, created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
           .run(sessionId, date, String(court || '').trim(), round2(court_fee),
-            round2(racket_total), booked_by || null, String(notes || '').trim(), now);
+            round2(racket_total), hrs, cts, rate, booked_by || null,
+            String(notes || '').trim(), now);
       }
 
       // Everything below the session is rebuilt, so an edit cannot leave a

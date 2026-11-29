@@ -63,6 +63,12 @@ let holds = new Map();
 // whoever looks after padel can write.
 let canEdit = false;
 
+// Where the club has played before, with what each place charged, and who
+// tends to play. Both read off past sessions, so neither is a list anybody
+// has to maintain. Loaded with the form.
+let venues = [];
+let regulars = [];
+
 // 'sessions' is the working list; 'standing' is the sheet that goes to the
 // group. Two shapes of the same money, the way Contributions already does it.
 let shape = 'sessions';
@@ -135,6 +141,89 @@ function addOptions() {
     .sort((a, b) => a.name.localeCompare(b.name));
   return of(free.filter(p => !isGuest(p.id)), 'Members')
     + of(free.filter(p => isGuest(p.id)), 'Guests');
+}
+
+/** Put somebody in the session, from a chip or from the dropdown. */
+async function addPlayer(id) {
+  if (draft.players.some(p => p.player_id === id)) return;
+  draft.players.push(isGuest(id)
+    ? { player_id: id, needs_racket: false, settle: 'owes', contract_id: null }
+    : { player_id: id, needs_racket: false, settle: 'balance',
+      contract_id: await defaultContract(id) });
+  // The first person added booked it, until somebody says otherwise. It is
+  // right more often than not and it means the Save button is live from the
+  // start instead of refusing with a message about a radio nobody saw.
+  if (!draft.booked_by) draft.booked_by = id;
+  renderRows();
+}
+
+/**
+ * The names you will almost certainly want, as chips you tap.
+ *
+ * The same five or six play most weeks, and opening a dropdown five times to
+ * pick them is five times slower than five names already on screen. Who they
+ * are comes from who has been playing rather than from a list in the code,
+ * which would be right this month and wrong by March.
+ */
+function renderQuickPick() {
+  const host = $('pdQuick');
+  if (!host) return;
+  const inSession = new Set(draft.players.map(p => p.player_id));
+  const suggested = regulars.map(r => r.id).filter(id =>
+    (store.players || []).some(p => p.id === id));
+  if (!suggested.length) { host.innerHTML = ''; return; }
+  const missing = suggested.filter(id => !inSession.has(id));
+
+  host.innerHTML = `<span class="hint">Usual players</span>
+    ${suggested.map(id => `<button type="button" class="pd-chip${
+  inSession.has(id) ? ' is-on' : ''}" data-who="${esc(id)}"
+      title="${inSession.has(id) ? 'In this session — tap to take them out' : 'Tap to add them'}"
+      >${inSession.has(id) ? '✓ ' : ''}${esc(nameOf(id))}</button>`).join('')}
+    ${missing.length > 1 ? `<button type="button" class="pd-chip is-all" data-who-all="1"
+      title="Add everybody left in this row">+ all ${missing.length}</button>` : ''}`;
+
+  host.querySelectorAll('[data-who]').forEach(b => b.addEventListener('click', async () => {
+    const id = b.dataset.who;
+    if (inSession.has(id)) {
+      draft.players = draft.players.filter(p => p.player_id !== id);
+      if (draft.booked_by === id) draft.booked_by = draft.players[0]?.player_id || null;
+      renderRows();
+    } else await addPlayer(id);
+  }));
+  host.querySelector('[data-who-all]')?.addEventListener('click', async () => {
+    for (const id of missing) await addPlayer(id);
+  });
+}
+
+/**
+ * Who hired a racket, in one row instead of one tick per player.
+ *
+ * The tick is also on each player's row, where it belongs — but once you have
+ * typed what the rackets cost, the very next thing is saying who they were
+ * for, and making somebody hunt down four rows to do it is the kind of small
+ * friction that ends with the rackets being split between everyone.
+ */
+function renderRacketPick() {
+  const host = $('pdRacketPick');
+  if (!host) return;
+  if (!(draft.racket_total > 0) || !draft.players.length) {
+    host.innerHTML = '';
+    return;
+  }
+  const on = draft.players.filter(p => p.needs_racket).length;
+  host.innerHTML = `<span class="hint">Rackets for</span>
+    ${draft.players.map(p => `<button type="button" class="pd-chip${
+  p.needs_racket ? ' is-on' : ''}" data-racket="${esc(p.player_id)}"
+      title="${p.needs_racket ? 'Hired a racket — tap to take it off them' : 'Tap if they hired one'}"
+      >${p.needs_racket ? '✓ ' : ''}${esc(nameOf(p.player_id))}</button>`).join('')}
+    ${on ? `<span class="hint">${fils(draft.racket_total / on)} each</span>`
+    : '<span class="hint" style="color:var(--danger)">nobody picked yet — the rackets have nowhere to go</span>'}`;
+
+  host.querySelectorAll('[data-racket]').forEach(b => b.addEventListener('click', () => {
+    const p = draft.players.find(x => x.player_id === b.dataset.racket);
+    p.needs_racket = !p.needs_racket;
+    renderRows();
+  }));
 }
 
 function renderRows() {
@@ -226,7 +315,9 @@ function renderRows() {
          you${isGuest(booker) ? ' — a guest holds no balance for the credit to land in' : ''}.</div>` : ''}`
     : 'Add whoever played and the court splits between them.';
 
-  $('pdAdd').innerHTML = `<option value="">Add somebody…</option>${addOptions()}`;
+  $('pdAdd').innerHTML = `<option value="">Anybody else…</option>${addOptions()}`;
+  renderQuickPick();
+  renderRacketPick();
   $('pdSave').disabled = !rows.length || !booker;
 
   host.querySelectorAll('.pd-settle').forEach(el => el.addEventListener('change', () => {
@@ -288,6 +379,22 @@ async function defaultContract(playerId) {
 }
 
 async function sessionForm(existing) {
+  // A share can only come off an account its owner keeps, and only be credited
+  // to a booker who keeps the same one, so the form needs to know who keeps
+  // what before it can offer the choice honestly.
+  holds = new Map();
+  try {
+    const [ledgers, places, usual] = await Promise.all([
+      api.get('/ledgers'), api.get('/padel/venues'), api.get('/padel/regulars'),
+    ]);
+    for (const l of ledgers) {
+      if (!holds.has(l.player_id)) holds.set(l.player_id, new Set());
+      holds.get(l.player_id).add(l.contract_id);
+    }
+    venues = places || [];
+    regulars = usual || [];
+  } catch { /* the server refuses anything that does not add up anyway */ }
+
   draft = existing
     ? {
       id: existing.id,
@@ -295,6 +402,14 @@ async function sessionForm(existing) {
       court: existing.court || '',
       court_fee: Number(existing.court_fee) || 0,
       racket_total: Number(existing.racket_total) || 0,
+      hours: Number(existing.hours) || 1,
+      courts: Number(existing.courts) || 1,
+      rate_per_hour: Number(existing.rate_per_hour) || 0,
+      // An existing session's fee is whatever was saved. Only a fee that still
+      // equals the multiplication may be recomputed; one that was typed over
+      // stays typed over.
+      feeTyped: Number(existing.court_fee) !== Number(existing.rate_per_hour)
+        * (Number(existing.hours) || 1) * (Number(existing.courts) || 1),
       booked_by: existing.booked_by || null,
       notes: existing.notes || '',
       players: (existing.players || []).map(p => ({
@@ -306,19 +421,23 @@ async function sessionForm(existing) {
     }
     : {
       date: new Date().toISOString().slice(0, 10),
-      court: '', court_fee: 0, racket_total: 0, booked_by: null, notes: '', players: [],
+      court: '', court_fee: 0, racket_total: 0, hours: 1, courts: 1,
+      // The last place played, and what it charged. Most weeks it is the same
+      // court at the same rate, and a form that starts empty every time asks
+      // the same four questions it already knows the answers to.
+      rate_per_hour: 0, feeTyped: false,
+      booked_by: null, notes: '', players: [],
     };
-
-  // A share can only come off an account its owner keeps, and only be credited
-  // to a booker who keeps the same one, so the form needs to know who keeps
-  // what before it can offer the choice honestly.
-  holds = new Map();
-  try {
-    for (const l of await api.get('/ledgers')) {
-      if (!holds.has(l.player_id)) holds.set(l.player_id, new Set());
-      holds.get(l.player_id).add(l.contract_id);
-    }
-  } catch { /* the server refuses anything that does not add up anyway */ }
+  // Most weeks it is the same court for the same money, so a new session opens
+  // on the last place played at the rate it charged. Everything is editable;
+  // this only saves retyping the four things that rarely change.
+  if (!existing && venues[0]) {
+    draft.court = venues[0].name;
+    draft.rate_per_hour = Number(venues[0].rate_per_hour) || 0;
+    draft.hours = Number(venues[0].hours) || 1;
+    draft.courts = Number(venues[0].courts) || 1;
+    draft.court_fee = r2(draft.rate_per_hour * draft.hours * draft.courts);
+  }
 
   openModal(existing ? `Padel · ${fmtDate(existing.date)}` : 'New padel session', `
     <div class="gw-detail">
@@ -327,25 +446,47 @@ async function sessionForm(existing) {
           <label for="pdDate">Date</label>
           <input type="date" id="pdDate" value="${esc(draft.date)}">
         </div>
-        <div class="form-group" style="flex:2 1 180px">
-          <label for="pdCourt">Court</label>
+        <div class="form-group" style="flex:2 1 190px">
+          <label for="pdCourt">Where you played</label>
           <input type="text" id="pdCourt" value="${esc(draft.court)}" autocomplete="off"
-            placeholder="Where you played">
+            list="pdVenues" placeholder="Type it once and it is remembered">
+          <datalist id="pdVenues">${venues.map(v =>
+    `<option value="${esc(v.name)}">${v.rate_per_hour ? `${fils(v.rate_per_hour)}/hr` : ''}</option>`).join('')}</datalist>
         </div>
-        <div class="form-group" style="flex:1 1 120px">
+      </div>
+      <!-- A court is priced by the hour, so that is what gets typed: the rate,
+           how long you played, and how many courts. The fee below is the
+           multiplication, and stays editable for the night a venue charges
+           something of its own. -->
+      <div class="quick-row">
+        <div class="form-group" style="flex:1 1 110px">
+          <label for="pdRate">Per hour</label>
+          <input type="number" id="pdRate" min="0" step="5" value="${draft.rate_per_hour || ''}"
+            placeholder="160">
+        </div>
+        <div class="form-group" style="flex:1 1 110px">
+          <label for="pdHours">Hours</label>
+          <select id="pdHours">${[0.5, 1, 1.5, 2, 2.5, 3].map(h =>
+    `<option value="${h}"${Number(draft.hours) === h ? ' selected' : ''}>${h}</option>`).join('')}</select>
+        </div>
+        <div class="form-group" style="flex:1 1 110px">
+          <label for="pdCourts">Courts</label>
+          <select id="pdCourts">${[1, 2, 3].map(c =>
+    `<option value="${c}"${Number(draft.courts) === c ? ' selected' : ''}>${c}</option>`).join('')}</select>
+        </div>
+        <div class="form-group" style="flex:1 1 130px">
           <label for="pdFee">Court fee</label>
           <input type="number" id="pdFee" min="0" step="0.5" value="${draft.court_fee || ''}"
             placeholder="0">
         </div>
-        <div class="form-group" style="flex:1 1 120px">
+        <div class="form-group" style="flex:1 1 130px">
           <label for="pdRackets">Rackets, in total</label>
           <input type="number" id="pdRackets" min="0" step="0.5" value="${draft.racket_total || ''}"
             placeholder="0">
         </div>
       </div>
-      <p class="hint" style="margin:-0.3rem 0 0.8rem">
-        The court splits between everyone here. The racket money splits only between
-        the people ticked for one — put in what the rackets cost altogether, not each.</p>
+      <p class="hint" id="pdCostNote" style="margin:-0.3rem 0 0.6rem"></p>
+      <div id="pdRacketPick" class="pd-chips"></div>
 
       <div class="panel"><div class="panel-body" id="pdSummary"></div></div>
 
@@ -357,6 +498,9 @@ async function sessionForm(existing) {
         <div id="pdRows"></div>
       </div>
 
+      <!-- One tap each. A dropdown you open five times is five times slower
+           than five names you can see, and the same five play most weeks. -->
+      <div id="pdQuick" class="pd-chips"></div>
       <div class="quick-row mt">
         <select id="pdAdd" style="flex:1 1 180px"></select>
         <span class="cr-spacer"></span>
@@ -371,32 +515,72 @@ async function sessionForm(existing) {
     </div>`, { wide: true });
 
   const num = (id) => Math.max(0, Number($(id).value) || 0);
+
+  /**
+   * The fee follows the rate, the hours and the courts — until somebody types
+   * a fee of their own, and then it stops. A venue that charges an odd figure
+   * for one night is a fact about that night, and a multiplication quietly
+   * overwriting it is how the record stops matching the receipt.
+   */
+  const recost = () => {
+    const product = r2(draft.rate_per_hour * draft.hours * draft.courts);
+    if (!draft.feeTyped && product > 0) {
+      draft.court_fee = product;
+      $('pdFee').value = product;
+    }
+    const note = $('pdCostNote');
+    if (note) {
+      const sum = draft.rate_per_hour > 0
+        ? `${fils(draft.rate_per_hour)} an hour × ${draft.hours} hour${draft.hours === 1 ? '' : 's'}`
+          + `${draft.courts > 1 ? ` × ${draft.courts} courts` : ''} = ${fils(product)}.`
+        : '';
+      note.innerHTML = `${sum ? `${sum} ` : ''}${draft.feeTyped && product > 0 && product !== draft.court_fee
+        ? `<strong>The fee is typed in as ${fils(draft.court_fee)}</strong>, so that is what is used. `
+        : ''}The court splits between everyone here. The racket money splits only
+        between the people ticked for one — put in what the rackets cost altogether,
+        not each.`;
+    }
+    renderRows();
+  };
+
   $('pdDate').addEventListener('change', () => { draft.date = $('pdDate').value; });
-  $('pdCourt').addEventListener('input', () => { draft.court = $('pdCourt').value; });
-  $('pdFee').addEventListener('input', () => { draft.court_fee = num('pdFee'); renderRows(); });
+  $('pdCourt').addEventListener('input', () => {
+    draft.court = $('pdCourt').value;
+    // Picking a place played before brings back what it charged, which is the
+    // one thing nobody should have to remember week to week.
+    const known = venues.find(v => v.name.toLowerCase() === draft.court.trim().toLowerCase());
+    if (known && Number(known.rate_per_hour) > 0 && !draft.feeTyped) {
+      draft.rate_per_hour = Number(known.rate_per_hour);
+      $('pdRate').value = draft.rate_per_hour;
+      recost();
+    }
+  });
+  $('pdRate').addEventListener('input', () => { draft.rate_per_hour = num('pdRate'); recost(); });
+  $('pdHours').addEventListener('change', () => {
+    draft.hours = Number($('pdHours').value) || 1; recost();
+  });
+  $('pdCourts').addEventListener('change', () => {
+    draft.courts = Number($('pdCourts').value) || 1; recost();
+  });
+  $('pdFee').addEventListener('input', () => {
+    draft.court_fee = num('pdFee');
+    draft.feeTyped = draft.court_fee !== r2(draft.rate_per_hour * draft.hours * draft.courts);
+    recost();
+  });
   $('pdRackets').addEventListener('input', () => {
     draft.racket_total = num('pdRackets'); renderRows();
   });
 
   $('pdAdd').addEventListener('change', async (e) => {
     const id = e.target.value;
-    if (!id) return;
-    draft.players.push(isGuest(id)
-      ? { player_id: id, needs_racket: false, settle: 'owes', contract_id: null }
-      : { player_id: id, needs_racket: false, settle: 'balance',
-        contract_id: await defaultContract(id) });
-    // The first person added booked it, until somebody says otherwise. It is
-    // right more often than not and it means the Save button is live from the
-    // start instead of refusing with a message about a radio nobody saw.
-    if (!draft.booked_by) draft.booked_by = id;
-    renderRows();
+    if (id) await addPlayer(id);
   });
 
   $('pdCancel').addEventListener('click', closeModal);
   $('pdSave').addEventListener('click', async () => {
     $('pdSave').disabled = true;
     try {
-      const body = { ...draft, players: priced().map(p => ({
+      const body = { ...draft, court_fee: draft.court_fee, players: priced().map(p => ({
         player_id: p.player_id, needs_racket: p.needs_racket,
         settle: p.settle, contract_id: p.contract_id,
       })) };
@@ -421,7 +605,7 @@ async function sessionForm(existing) {
     } catch (err) { toast(err.message, true); }
   });
 
-  renderRows();
+  recost();
 }
 
 /**

@@ -4,7 +4,7 @@ import { api } from './api.js';
 import { store, toast, defaultContract } from './store.js';
 import { buildNav, showView } from './router.js';
 import { initTheme } from './theme.js';
-import { $, closeModal } from './util.js';
+import { $, openModal, closeModal } from './util.js';
 
 // Token & user management.
 //
@@ -103,8 +103,81 @@ const LOADERS = {
   settings: loadSettings,
 };
 
+/**
+ * Clicking anywhere on a date field opens the calendar, not just the icon.
+ *
+ * Every date on this site is a real `<input type="date">`, so the calendar
+ * was always there — behind a 16-pixel icon at the right-hand end, which on a
+ * phone is a thing you miss twice before you hit it. The rest of the field
+ * did nothing but let you type the digits. One listener for the whole app,
+ * because a date field added next year should behave the same without
+ * anybody remembering this.
+ *
+ * showPicker throws where it is unsupported or not treated as a user gesture;
+ * typing still works in that case, which is exactly where we started.
+ */
+function openDatePickersOnClick() {
+  document.addEventListener('click', (e) => {
+    const box = e.target.closest?.('input[type="date"]');
+    if (!box || box.disabled || box.readOnly) return;
+    try { box.showPicker(); } catch { /* typing it still works */ }
+  });
+}
+
+/**
+ * The first thing somebody handed the padel side sees.
+ *
+ * Shown once per account per browser, because the person running padel may
+ * never have opened this app before and the alternative is them finding a new
+ * item in the sidebar and guessing. Deliberately short: what they can do,
+ * what they cannot, and the one sentence about whose money moves. The long
+ * version lives on the screen itself and reopens whenever they want it.
+ */
+function welcomePadelOrganiser(user) {
+  const key = `fmss:padelWelcome:${user?.id || 'x'}`;
+  try { if (localStorage.getItem(key) === 'seen') return; } catch { return; }
+
+  openModal('You look after padel', `
+    <p>You have been given the padel side of the club's app. There is a
+      <strong>Padel</strong> item in the menu on the left — everything you need is
+      on that one screen.</p>
+    <div class="panel"><div class="panel-body">
+      <p style="margin:0 0 .5rem"><strong>What you can do</strong></p>
+      <p style="margin:0 0 .5rem">Record a session: what the court cost, how long you
+        played, who was there, and who hired a racket. The app works out each
+        person's share and you say how each of them settled — off their football
+        balance, cash on the day, or still owing you.</p>
+      <p style="margin:0"><strong>What happens to the money.</strong> You pay the
+        venue; everybody else owes <em>you</em>, not the club. If somebody uses their
+        football balance, their credit goes down and yours goes up by the same
+        amount. The club's books do not change — it is your money being moved back
+        to you.</p>
+    </div></div>
+    <p>You can see everyone's football balance, so you know who has credit to spend.
+      You cannot touch the football accounts, the club pot, the cashier or anybody's
+      PIN — those are not part of this.</p>
+    <p class="hint">Guests can play too; they always settle in cash with you, and the
+      app keeps track so nothing is forgotten. When you are done, the
+      <strong>Standing sheet</strong> tab gives you a list to paste into the group.</p>
+    <div class="btn-row mt">
+      <button class="btn" id="pdWelcomeGo">Take me to Padel</button>
+      <button class="btn btn-secondary" id="pdWelcomeLater">Later</button>
+    </div>`);
+
+  const done = () => {
+    try { localStorage.setItem(key, 'seen'); } catch { /* private mode: shown again */ }
+    closeModal();
+  };
+  document.getElementById('pdWelcomeLater')?.addEventListener('click', done);
+  document.getElementById('pdWelcomeGo')?.addEventListener('click', () => {
+    done();
+    document.querySelector('nav button[data-view="padel"]')?.click();
+  });
+}
+
 async function start() {
   initTheme();
+  openDatePickersOnClick();
 
   // Check authentication
   if (!isAuthenticated()) {
@@ -151,6 +224,9 @@ async function start() {
   const padelAdmin = !!user?.canAdminPadel && shownRole === realRole;
   document.body.classList.toggle('role-padel', padelAdmin);
   buildNav(shownRole, { padel: padelAdmin });
+  // Said once, after the sidebar exists so 'Take me to Padel' has somewhere
+  // to go. An admin never sees it: they set this up.
+  if (padelAdmin && realRole !== 'admin') welcomePadelOrganiser(user);
   [store.contracts, store.players] = await Promise.all([api.contracts(), api.players()]);
   // After the roster loads: the strip names the person, and a player id is all
   // the token carries.

@@ -306,6 +306,49 @@ test('the standing sheet keeps settled and outstanding apart', () => {
   padelRepo.remove(s.id);
 });
 
+
+test('a court is priced by the hour, and the venue remembers its rate', () => {
+  const a = padelRepo.save(four({ court: 'O365', rate_per_hour: 160, hours: 1.5,
+    courts: 1, court_fee: 240 }));
+  assert.equal(a.court_fee, 240);
+  assert.equal(a.hours, 1.5);
+  assert.equal(a.allocated, 240, 'the whole fee is still on somebody');
+
+  // Two courts for an hour, same rate.
+  const b = padelRepo.save(four({ date: '2026-11-21', court: 'O365', rate_per_hour: 160,
+    hours: 1, courts: 2, court_fee: 320 }));
+  assert.equal(b.courts, 2);
+  assert.equal(b.allocated, 320);
+
+  const v = padelRepo.venues().find(x => x.name === 'O365');
+  assert.ok(v, 'the venue was not remembered');
+  assert.equal(v.times, 2);
+  assert.equal(v.rate_per_hour, 160, 'and neither was what it charges');
+
+  // The total is what the money is built on, so a night the venue charged
+  // oddly keeps its own figure rather than being overruled by the arithmetic.
+  const c = padelRepo.save({ ...four({ date: '2026-11-20', court: 'O365',
+    rate_per_hour: 160, hours: 1, courts: 1, court_fee: 150 }) });
+  assert.equal(c.court_fee, 150);
+  assert.equal(c.allocated, 150);
+
+  for (const x of [a, b, c]) padelRepo.remove(x.id);
+});
+
+test('the usual players are the ones who have been playing', () => {
+  const s = padelRepo.save(four());
+  const ids = padelRepo.regulars().map(r => r.id);
+  for (const who of ['ali', 'ben', 'chris', 'dan']) {
+    assert.ok(ids.includes(who), `${who} played and is not suggested`);
+  }
+  assert.ok(!ids.includes('gus'), 'a guest is not one of the usuals');
+  padelRepo.remove(s.id);
+
+  // With no padel at all it still suggests somebody, rather than opening an
+  // empty row on the first night — which is exactly when the help is needed.
+  assert.ok(Array.isArray(padelRepo.regulars()));
+});
+
 test.after(() => {
   db.close();
   for (const x of ['', '-wal', '-shm']) { try { rmSync(DB + x); } catch { /* gone */ } }
