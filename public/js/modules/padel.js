@@ -640,39 +640,56 @@ function helpPanel() {
         </ol>
 
         <dl class="pd-ways">
-          <dt><span class="tag">off balance</span></dt>
-          <dd>They have football credit and want to use it. <strong>Their credit goes
-            down, yours goes up by the same</strong> — you are the one out of pocket.
-            Nothing else in the club moves.</dd>
-          <dt><span class="tag tag-paid">paid on the day</span></dt>
-          <dd>They handed you cash. Settled; the app just notes that it happened.</dd>
-          <dt><span class="tag tag-due">owes it still</span></dt>
-          <dd>They will pay you later. Nothing moves, and they stay on the list until
-            you come back and change it.</dd>
+          <div>
+            <dt><span class="tag">off balance</span></dt>
+            <dd>They have football credit and want to use it. <strong>Their credit
+              goes down, yours goes up by the same</strong> — you are the one out of
+              pocket. Nothing else in the club moves.</dd>
+          </div>
+          <div>
+            <dt><span class="tag tag-paid">paid on the day</span></dt>
+            <dd>They handed you cash. Settled; the app just notes that it happened.</dd>
+          </div>
+          <div>
+            <dt><span class="tag tag-due">owes it still</span></dt>
+            <dd>They will pay you later. Nothing moves, and they stay on the list
+              until you come back and change it.</dd>
+          </div>
         </dl>
 
-        <p><strong>Guests can play.</strong> They keep no account with the club, so
-          they always settle in cash with you — paid, or still owed. It is tracked so
-          nothing is forgotten, but no balance is involved.</p>
-
-        <p><strong>Two things you cannot get wrong</strong>, because the screen will
-          not let you: the shares always add up to exactly what the night cost, and
-          credit can only move between two people who both keep the same account. If
-          somebody shows <em>no shared account</em>, settle that one in cash.</p>
-
-        <p><strong>When you are done</strong>, open <em>Standing sheet</em> at the top.
-          It lists who has settled and who still owes you, ready to copy into the
-          group.</p>
+        <div class="pd-help-notes">
+          <p><strong>Guests can play.</strong> They keep no account with the club, so
+            they always settle in cash with you — paid, or still owed. It is tracked
+            so nothing is forgotten, but no balance is involved.</p>
+          <p><strong>Two things you cannot get wrong</strong>, because the screen will
+            not let you: the shares always add up to exactly what the night cost, and
+            credit can only move between two people who both keep the same account.
+            If somebody shows <em>no shared account</em>, settle that one in cash.</p>
+          <p><strong>When you are done</strong>, open <em>Standing sheet</em> at the
+            top. It lists who has settled and who still owes you, ready to copy into
+            the group.</p>
+        </div>
       </div>
     </details>`;
 }
-/** Remember that the help has been read, so it folds away next time. */
+/**
+ * Shown once, then folded away.
+ *
+ * Marked read as soon as it has been SHOWN, not when it is closed. Waiting for
+ * the close meant somebody who read it and navigated away got the whole thing
+ * again on every visit, standing between them and the sessions it describes —
+ * which is the one job this panel must not do. It is a summary line away
+ * whenever they want it back.
+ */
 function wireHelp() {
-  $('pdHelp')?.addEventListener('toggle', (e) => {
-    try {
-      localStorage.setItem('fmss:padelHelp', e.target.open ? 'reading' : 'read');
-    } catch { /* private mode: it simply opens every time */ }
-  });
+  const box = $('pdHelp');
+  if (!box) return;
+  const remember = (state) => {
+    try { localStorage.setItem('fmss:padelHelp', state); }
+    catch { /* private mode: it simply opens every time */ }
+  };
+  if (box.open) remember('read');
+  box.addEventListener('toggle', () => remember('read'));
 }
 
 /** The two shapes of the same money: the working list, and the sheet. */
