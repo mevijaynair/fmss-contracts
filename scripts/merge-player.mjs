@@ -91,6 +91,16 @@ const tables = db.prepare(
   "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
   .all().map(r => r.name);
 
+/*
+ * Two tables hold one row per player and contract, not a history of things
+ * that happened: the ledger itself, and the closed baseline. They cannot be
+ * re-pointed, because the winner already has their own row and the pair
+ * collide on the unique key — the first attempt at this merge died exactly
+ * there, which is what the transaction is for. They are MERGED instead,
+ * below, and left out of the sweep.
+ */
+const IDENTITY = new Set(['ledgers', 'opening_balances_snapshot']);
+
 const refs = [];
 for (const t of tables) {
   if (t === 'players') continue;          // handled on its own terms below
@@ -151,23 +161,41 @@ try {
   for (const { table, col } of carrying) {
     // auth_users is not re-pointed: a second login is removed, not transferred.
     if (table === 'auth_users') continue;
+    if (IDENTITY.has(table)) continue;    // merged below, not moved
     db.prepare(`UPDATE ${table} SET ${col} = ? WHERE ${col} = ?`).run(INTO, FROM);
   }
   if (loserLogin) db.prepare('DELETE FROM auth_users WHERE player_id = ?').run(FROM);
 
-  // The baseline rows: both names were snapshotted when it closed, and the
-  // loser's are now orphans pointing at a row that is about to go. Removed
-  // only when they are zero — a non-zero one is a figure the reference sheets
-  // agreed, and the closed baseline is not something a merge gets to rewrite.
-  const snapshots = db.prepare(
+  // The baseline. Both names were snapshotted when it closed, and the loser's
+  // rows now point at a player about to go. Removed only when they are zero —
+  // a figure in there is one the reference sheets agreed, and a closed
+  // baseline is not something a merge gets to rewrite.
+  for (const snap of db.prepare(
     'SELECT id, contract_id, opening_balance FROM opening_balances_snapshot WHERE player_id = ?')
-    .all(FROM);
-  for (const snap of snapshots) {
+    .all(FROM)) {
     if (Math.abs(Number(snap.opening_balance) || 0) > 0.005) {
       throw new Error(`${loser.name} is in the closed baseline at `
         + `${snap.opening_balance} on ${snap.contract_id} — settle that before merging`);
     }
     db.prepare('DELETE FROM opening_balances_snapshot WHERE id = ?').run(snap.id);
+  }
+
+  // The ledger. Whatever the loser was holding goes across as an adjustment on
+  // the winner rather than by moving the row: an adjustment is a line on a
+  // statement saying where the money came from, and a re-pointed row is a
+  // balance that changed with nothing to explain it. Zero carries nothing,
+  // which is the ordinary case and the only one allowed without --carry-balance.
+  for (const l of loserLedgers) {
+    const amount = r2(l.present_balance);
+    if (Math.abs(amount) > 0.005) {
+      db.prepare(`INSERT INTO transactions
+        (id, player_id, contract_id, type, amount, description, related_player_id,
+         status, created_by, created_at, updated_at)
+        VALUES (?,?,?,'adjustment',?,?,?,'approved','merge-player',?,?)`).run(
+        `t_merge_${FROM}_${l.contract_id}`, INTO, l.contract_id, amount,
+        `Carried over from ${loser.name}, the same person under another spelling`,
+        null, new Date().toISOString(), new Date().toISOString());
+    }
   }
 
   db.prepare('UPDATE players SET aliases = ? WHERE id = ?')
@@ -181,8 +209,13 @@ try {
   const moved = Object.keys({ ...before, ...after })
     .filter(p => p !== FROM && (before[p] ?? 0) !== (after[p] ?? 0))
     .map(p => `${p}: ${before[p] ?? 0} -> ${after[p] ?? 0}`);
-  if (moved.length && !CARRY) {
-    throw new Error(`a balance moved, so nothing was done: ${moved.join('; ')}`);
+  // Nobody's total may move. With --carry-balance the winner's does, by exactly
+  // what the loser was holding and not a fils more.
+  const expected = CARRY ? loserTotal : 0;
+  const wrong = moved.filter(m => !(CARRY && m.startsWith(`${INTO}:`)
+    && r2((after[INTO] ?? 0) - (before[INTO] ?? 0)) === expected));
+  if (wrong.length) {
+    throw new Error(`a balance moved that should not have: ${wrong.join('; ')}`);
   }
 
   db.exec('COMMIT');
