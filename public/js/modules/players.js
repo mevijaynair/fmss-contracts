@@ -1516,6 +1516,8 @@ function renderAuditTrail(transactions) {
             <div>
               <div style="font-weight: 500;">${emoji} ${formattedDate}</div>
               <div style="color: var(--text-muted); font-size: 0.85rem; margin-top: 0.2rem;">${esc(typeLabel)}</div>
+              ${t.description ? `<div style="color: var(--text-muted); font-size: 0.85rem;
+                margin-top: 0.15rem;">${esc(t.description)}</div>` : ''}
             </div>
             <div style="text-align: right; font-weight: 600; color: ${color};">${sign}${money(Math.abs(t.amount))}</div>
           </div>
@@ -1540,7 +1542,7 @@ function renderAuditTrail(transactions) {
         const color = isPos ? 'var(--success)' : 'var(--danger)';
 
         detailsHtml += `<div style="display: flex; justify-content: space-between; font-size: 0.85rem; color: var(--text-muted);">
-          <span>${eIcon} ${esc(typeLabel)}</span>
+          <span>${eIcon} ${esc(typeLabel)}${t.description ? ` — ${esc(t.description)}` : ''}</span>
           <span style="color: ${color}; font-weight: 500;">${s}${money(Math.abs(t.amount))}</span>
         </div>`;
       });
