@@ -1277,6 +1277,50 @@ td.rep-out { background: color-mix(in srgb, var(--danger) 14%, transparent); }
   border-color: var(--accent);
   background: var(--bg-card); }
 
+/* --- Explaining padel to somebody who has never opened this app ---------
+
+   This started out wearing .gw-help, which is the right dress for a single
+   faint footnote under a form the reader already understands: 0.8rem in the
+   faintest ink there is. Eight paragraphs of onboarding in that style is a
+   grey wall, and the one person it was written for is the one least likely
+   to push through it. So it gets its own: ordinary reading size, ordinary
+   ink, air between the parts, and a shape you can skim — a lede, three
+   numbered steps, and the three settlements as labelled definitions rather
+   than as more prose about them. */
+.pd-help { margin: 0 0 1rem; border: 1px solid var(--border-color);
+  border-radius: 12px; background: var(--bg-card); overflow: hidden; }
+.pd-help > summary { cursor: pointer; list-style: revert;
+  padding: 0.75rem 1rem; font-size: 0.9rem; font-weight: 600;
+  color: var(--sport-on-soft); background: var(--sport-soft); }
+.pd-help[open] > summary { border-bottom: 1px solid var(--border-color); }
+.pd-help-body { padding: 1rem 1.15rem 1.15rem; max-width: 60ch; }
+.pd-help-body p { font-size: 0.88rem; line-height: 1.6; color: var(--text-muted);
+  margin: 0 0 0.75rem; }
+.pd-help-body p:last-child { margin-bottom: 0; }
+.pd-help-body strong { color: var(--text-main); }
+/* The one sentence that explains the whole screen, so it is allowed to look
+   like it. */
+.pd-help-body .pd-lede { font-size: 0.98rem; color: var(--text-main);
+  line-height: 1.55; margin-bottom: 1rem; }
+
+.pd-steps { margin: 0 0 1rem; padding-left: 1.3rem; }
+.pd-steps li { font-size: 0.88rem; line-height: 1.6; color: var(--text-muted);
+  margin-bottom: 0.6rem; padding-left: 0.2rem; }
+.pd-steps li::marker { color: var(--sport-on-soft); font-weight: 700; }
+
+/* Term and meaning, side by side on anything but a phone: these three are a
+   lookup, not a passage, and the reader comes back to them. */
+.pd-ways { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 0.9rem;
+  align-items: baseline; margin: 0 0 1rem; padding: 0.85rem 1rem;
+  border-radius: 10px; background: var(--bg-inset); }
+.pd-ways dt { margin: 0; }
+.pd-ways dd { margin: 0; font-size: 0.85rem; line-height: 1.55;
+  color: var(--text-muted); }
+@media (max-width: 560px) {
+  .pd-ways { grid-template-columns: 1fr; gap: 0.25rem; }
+  .pd-ways dd { margin-bottom: 0.6rem; }
+}
+
 /* A row of names you tap. The same five people play padel most weeks and the
    same two or three hire rackets, so the fast path is a name already on screen
    rather than a dropdown opened five times. On by default is never assumed —

@@ -494,6 +494,38 @@ export const padelRepo = {
   },
 
   /**
+   * One person's padel, for their own page.
+   *
+   * Their money, so they should be able to read it without asking anybody —
+   * and "why is my balance 60 lighter" has an answer that is nowhere else on
+   * their statement, which says only that credit moved to whoever booked.
+   */
+  forPlayer(playerId) {
+    const rows = db.prepare(`
+      SELECT s.id, s.date, s.court, s.court_fee, s.racket_total, s.hours, s.courts,
+             s.booked_by, b.name AS booked_by_name,
+             p.amount, p.settle, p.needs_racket, p.contract_id,
+             c.name AS contract_name,
+             (SELECT COUNT(*) FROM padel_players x WHERE x.session_id = s.id) AS players
+      FROM padel_players p
+      JOIN padel_sessions s ON s.id = p.session_id
+      LEFT JOIN players b ON b.id = s.booked_by
+      LEFT JOIN contracts c ON c.id = p.contract_id
+      WHERE p.player_id = ?
+      ORDER BY s.date DESC`).all(playerId);
+    const sum = (f) => round2(rows.filter(f).reduce((a, r) => a + (Number(r.amount) || 0), 0));
+    return {
+      sessions: rows.map(r => ({ ...r, booked_it: r.booked_by === playerId })),
+      played: rows.length,
+      total: sum(() => true),
+      off_balance: sum(r => r.settle === 'balance'),
+      paid_cash: sum(r => r.settle === 'paid'),
+      owes: sum(r => r.settle === 'owes'),
+      booked: rows.filter(r => r.booked_by === playerId).length,
+    };
+  },
+
+  /**
    * What is still owed in cash, by whom, to whom.
    *
    * None of it is on a balance — it is money between two people — so it exists

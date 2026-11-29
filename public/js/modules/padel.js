@@ -620,42 +620,52 @@ function helpPanel() {
   let seen = false;
   try { seen = localStorage.getItem('fmss:padelHelp') === 'read'; } catch { /* private mode */ }
   return `
-    <details class="gw-help" id="pdHelp"${seen ? '' : ' open'}>
-      <summary>How padel money works here — worth two minutes</summary>
-      <p><strong>The club is not in the middle of this.</strong> One of you books the
-        court and pays the venue. Everybody else owes <em>that person</em>, not the
-        club. All this screen does is work out the shares and keep track of who has
-        settled.</p>
-      <p><strong>Enter three things:</strong> what the court cost, what the rackets
-        cost altogether, and who played. The court splits between everyone; the
-        racket money splits only between the people you tick. The shares update as
-        you type, so you can read out what each person owes before you save
-        anything.</p>
-      <p><strong>Then say how each person settled.</strong> Three choices and they
-        mean quite different things:</p>
-      <ul>
-        <li><strong>off balance</strong> — they have football credit with the club and
-          want to use it. Their credit goes down and <em>yours goes up by the same</em>,
-          because you are the one out of pocket. Nothing else in the club moves.</li>
-        <li><strong>paid on the day</strong> — they handed you cash. Done; the app just
-          records that it happened.</li>
-        <li><strong>owes it still</strong> — they will pay you later. Nothing moves, and
-          they stay on the chase list until you change it.</li>
-      </ul>
-      <p><strong>Guests can play.</strong> They keep no account with the club, so they
-        always settle in cash with you — paid, or still owed. The app tracks it so
-        nothing is forgotten, but no balance is involved.</p>
-      <p><strong>Two things you cannot get wrong, because the screen will not let
-        you:</strong> the shares always add up to exactly what the night cost, and
-        credit can only move between two people who both keep the same account. If
-        somebody shows <em>no shared account</em>, settle that one in cash.</p>
-      <p><strong>When you are done</strong>, open <em>Standing sheet</em> at the top,
-        check it, and copy it into the group. It says who has settled and who still
-        owes you — and nothing about the football money beyond the credit each
-        person has left.</p>
+    <details class="pd-help" id="pdHelp"${seen ? '' : ' open'}>
+      <summary>How this works</summary>
+      <div class="pd-help-body">
+
+        <p class="pd-lede">The club is not in the middle of this. One of you books
+          the court and pays for it, and everybody else owes <strong>that person</strong>.
+          This screen works out the shares and keeps track of who has settled.</p>
+
+        <ol class="pd-steps">
+          <li><strong>Put in what it cost.</strong> The rate per hour, how long you
+            played, and how many courts. It does the arithmetic. If you hired rackets,
+            put in what they cost <em>altogether</em> — not each.</li>
+          <li><strong>Add who played.</strong> Tap the names. The court splits between
+            everyone; the racket money only between the people you tick for one. The
+            shares update as you go, so you can read out what each person owes before
+            you save anything.</li>
+          <li><strong>Say how each of them settled.</strong> Three choices, below.</li>
+        </ol>
+
+        <dl class="pd-ways">
+          <dt><span class="tag">off balance</span></dt>
+          <dd>They have football credit and want to use it. <strong>Their credit goes
+            down, yours goes up by the same</strong> — you are the one out of pocket.
+            Nothing else in the club moves.</dd>
+          <dt><span class="tag tag-paid">paid on the day</span></dt>
+          <dd>They handed you cash. Settled; the app just notes that it happened.</dd>
+          <dt><span class="tag tag-due">owes it still</span></dt>
+          <dd>They will pay you later. Nothing moves, and they stay on the list until
+            you come back and change it.</dd>
+        </dl>
+
+        <p><strong>Guests can play.</strong> They keep no account with the club, so
+          they always settle in cash with you — paid, or still owed. It is tracked so
+          nothing is forgotten, but no balance is involved.</p>
+
+        <p><strong>Two things you cannot get wrong</strong>, because the screen will
+          not let you: the shares always add up to exactly what the night cost, and
+          credit can only move between two people who both keep the same account. If
+          somebody shows <em>no shared account</em>, settle that one in cash.</p>
+
+        <p><strong>When you are done</strong>, open <em>Standing sheet</em> at the top.
+          It lists who has settled and who still owes you, ready to copy into the
+          group.</p>
+      </div>
     </details>`;
 }
-
 /** Remember that the help has been read, so it folds away next time. */
 function wireHelp() {
   $('pdHelp')?.addEventListener('toggle', (e) => {

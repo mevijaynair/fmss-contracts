@@ -997,6 +997,15 @@ r.get('/padel', wrap((req) => padelRepo.all({ from: req.query.from, to: req.quer
 r.get('/padel/outstanding', wrap(() => padelRepo.outstanding()));
 // Where the club has played and who usually plays — both read off the
 // sessions themselves, so the lists keep themselves up to date.
+// One person's padel. Their own, or anyone's if you are an admin or run padel
+// — the same rule as their football snapshot, and for the same reason: it is
+// their money, and a figure you can only be told is a figure you cannot check.
+r.get('/players/:id/padel', wrap((req) => {
+  if (req.user.role !== 'admin' && req.user.playerId !== req.params.id && !isPadelAdmin(req)) {
+    throw Object.assign(new Error('Not your account'), { status: 403 });
+  }
+  return padelRepo.forPlayer(req.params.id);
+}));
 r.get('/padel/venues', wrap((req) => { requirePadelAdmin(req); return padelRepo.venues(); }));
 r.get('/padel/regulars', wrap((req) => { requirePadelAdmin(req); return padelRepo.regulars(); }));
 // Where everybody stands, for the sheet that goes to the group. Members see it

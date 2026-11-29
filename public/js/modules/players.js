@@ -1220,13 +1220,17 @@ window.showPlayerDetailFor = async (playerId, cId) => {
 
 window.showPlayerDetail = async (playerId) => {
   try {
-    const [stats, record] = await Promise.all([
+    const [stats, record, padel] = await Promise.all([
       api.get(`/players/${playerId}/stats?contract_id=${contractId}`),
       // Match record across ALL contracts — the detail card is not contract-scoped.
       api.get(`/players/${playerId}/record`).catch(() => null),
+      // Padel is a different game with the same money in it. Fetched here
+      // because "why is my balance 60 lighter" has an answer their football
+      // statement cannot give: it says only that credit moved to somebody.
+      api.get(`/players/${playerId}/padel`).catch(() => null),
     ]);
     const player = store.players.find(p => p.id === playerId);
-    await renderPlayerDetail(player, stats, record);
+    await renderPlayerDetail(player, stats, record, padel);
   } catch (e) {
     toast(`Failed to load player stats: ${e.message}`, true);
   }
@@ -1559,7 +1563,7 @@ function renderAuditTrail(transactions) {
   return html;
 }
 
-async function renderPlayerDetail(player, stats, record) {
+async function renderPlayerDetail(player, stats, record, padel = null) {
   const detailCard = $('playerDetailCard');
   $('playerDetailName').textContent = `${player.name}`;
 
@@ -1630,6 +1634,7 @@ async function renderPlayerDetail(player, stats, record) {
       <button class="tab-btn" data-tab="audit-trail">Audit Trail</button>
       <button class="tab-btn" data-tab="contributions">Contributions</button>
       <button class="tab-btn" data-tab="charges">Charges</button>
+      ${padel?.played ? '<button class="tab-btn" data-tab="padel">Padel</button>' : ''}
       <button class="tab-btn" data-tab="contracts">By Contract</button>
     </div>
 
@@ -1716,6 +1721,49 @@ async function renderPlayerDetail(player, stats, record) {
         : '<div class="hint">No charges in this contract yet.</div>'
       }
     </div>
+
+    <!-- PADEL TAB — only for somebody who has played it. Sixty football-only
+         members do not need an empty tab explaining a game they do not play. -->
+    ${padel?.played ? `
+    <div class="tab-content" data-tab="padel" hidden>
+      <div class="auto-grid" style="--col-min: 150px;">
+        ${tile('Sessions', padel.played, '',
+    padel.booked ? `booked ${padel.booked} of them` : '')}
+        ${tile('Their share, all in', money(padel.total), '',
+    'court and rackets together')}
+        ${tile('Still to pay', money(padel.owes),
+    padel.owes > 0.005 ? 'var(--warning)' : 'var(--success)',
+    padel.owes > 0.005 ? 'in cash, to whoever booked' : 'nothing outstanding')}
+      </div>
+      <p class="hint" style="margin:0.8rem 0">
+        ${money(padel.off_balance)} came off their football credit,
+        ${money(padel.paid_cash)} was handed over in cash.
+        Padel is split between the people who played and never touches the club pot,
+        so none of this is money the club holds — it is settled with whoever booked.</p>
+      <div class="table-scroll">
+        <table class="sams-table">
+          <thead><tr><th>Date</th><th>Court</th><th class="num">Their share</th>
+            <th>How it settled</th><th>Booked by</th></tr></thead>
+          <tbody>${padel.sessions.map(x => `
+            <tr>
+              <td class="num"><strong>${esc(fmtDate(x.date))}</strong></td>
+              <td>${esc(x.court || '—')}${x.needs_racket
+    ? ' <span class="hint" title="Hired a racket, so a share of the racket money is theirs">+ racket</span>'
+    : ''}</td>
+              <td class="num"><strong>${money(x.amount)}</strong></td>
+              <td>${x.booked_it
+    ? '<span class="hint" title="They paid the venue, so their own share was settled by that">paid the court</span>'
+    : x.settle === 'balance'
+      ? `<span class="hint">off ${esc(x.contract_name || 'their balance')}</span>`
+      : x.settle === 'paid'
+        ? '<span class="tag tag-paid">paid in cash</span>'
+        : '<span class="tag tag-due">still to pay</span>'}</td>
+              <td>${x.booked_it ? '<span class="hint">themselves</span>'
+    : esc(x.booked_by_name || '—')}</td>
+            </tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </div>` : ''}
 
     <!-- BY CONTRACT TAB -->
     <div class="tab-content" data-tab="contracts" hidden>

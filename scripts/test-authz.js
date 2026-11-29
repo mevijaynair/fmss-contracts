@@ -104,6 +104,7 @@ const PLAYER_MAY = [
   // who cannot see the session cannot see the share they are being asked for.
   // Reading only; recording one still moves balances, so that stays admin.
   'GET /padel', 'GET /padel/:id', 'GET /padel/outstanding', 'GET /padel/standing',
+  'GET /players/:id/padel',
   // The club's WhatsApp number. Members are meant to have it — it is how a
   // wrong result gets fixed — but it is a real person's phone number, so it
   // is behind the token and nowhere else. Two tests below hold that line.
