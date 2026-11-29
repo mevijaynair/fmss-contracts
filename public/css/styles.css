@@ -1343,6 +1343,19 @@ td.rep-out { background: color-mix(in srgb, var(--danger) 14%, transparent); }
   .charge-row .cr-cell::before { display: none; }
   .charge-row .cr-actions { gap: 0.5rem; }
   .charge-row .cr-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Padel asks two fewer questions of each row than football does — no side,
+     no armband — so it gets its own widths rather than sitting in the first
+     six of football's eight columns and drifting out from under the header. */
+  .pd-sheet .charge-head,
+  .pd-sheet .charge-row:not(.is-readonly) {
+    grid-template-columns:
+      minmax(6rem, 1fr)      /* player        */
+      minmax(7rem, 10rem)    /* settles       */
+      8.5rem                 /* share         */
+      minmax(7rem, 10rem)    /* from          */
+      6rem                   /* racket        */
+      8rem;                  /* booked, remove */
+  }
 }
 /* A place still owed is the only one that needs chasing, so it is the only one
    that carries a colour. */

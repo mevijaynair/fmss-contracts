@@ -99,6 +99,11 @@ const PLAYER_MAY = [
   // id off the token and never off the request, which is what makes them safe
   // to open — there is a test below that proves it.
   'GET /my/games', 'GET /my/issues', 'POST /my/issues',
+  // Padel is four people splitting a court between themselves. Who owes whom
+  // is the whole content of it, and it is the players' own money — a member
+  // who cannot see the session cannot see the share they are being asked for.
+  // Reading only; recording one still moves balances, so that stays admin.
+  'GET /padel', 'GET /padel/:id', 'GET /padel/outstanding',
   // The club's WhatsApp number. Members are meant to have it — it is how a
   // wrong result gets fixed — but it is a real person's phone number, so it
   // is behind the token and nowhere else. Two tests below hold that line.

@@ -1,0 +1,351 @@
+// padel.js — a court, split between whoever turned up.
+//
+// WHY THIS IS NOT A GAMEWEEK, in one paragraph, because it is the only thing
+// about this file that is not obvious. Football and padel look alike from a
+// distance: people turn up, somebody pays, everybody owes a share. The money
+// runs the other way round. In football the CLUB buys the pitch and sells
+// places, so a night has takings, a cost, and a profit that belongs in the
+// kitty. In padel one of the players books the court on their own card and the
+// others owe HIM. The club is nothing but the bookkeeper of who holds credit.
+// So a padel session moves money BETWEEN balances and must never touch the pot
+// or the cashier — built on gameweeks it would have written a kitty line every
+// session and invented club income out of four people splitting a court.
+//
+// The money rules, in one place so they can be checked against:
+//
+//   - The cost of a session is the court fee plus any rackets hired. Every
+//     fils of it is allocated to the people who played; nothing is left over
+//     and nothing is created.
+//   - The court fee splits between everyone. The racket total splits only
+//     between the people who needed one.
+//   - Whoever booked it paid the venue, so their own share is already settled
+//     by definition. They are never charged and never credited for it.
+//   - A player settling 'balance' is debited their share and the BOOKER is
+//     credited the same amount, as a matched transfer pair. The club's total
+//     liability is unchanged, which is the arithmetic proof that this is a
+//     transfer and not revenue.
+//   - A player settling 'paid' handed cash to the booker on the day. Nothing
+//     enters the app — it was never the club's money.
+//   - A player settling 'owes' said they would pay the booker and has not yet.
+//     Also nothing in the app: it is a debt between two people, and writing it
+//     into a balance would make the club a party to it. It is reported so the
+//     booker can chase it, and becomes 'paid' or 'balance' when it settles.
+//
+// Everything a session owns is rewritten from scratch on every save — delete
+// then insert, under deterministic ids — so an edit can never leave a stale
+// debit behind, and saving twice can never charge anybody twice.
+import { db } from '../db.js';
+import { ledgersRepo } from './ledgers.js';
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const cents = (n) => Math.round((Number(n) || 0) * 100);
+
+/**
+ * Divide an amount between n people so that the parts add back up to it.
+ *
+ * In cents, deliberately. 100 / 3 in money is 33.33 three times over, which is
+ * 99.99, and the missing fils has to land on somebody rather than quietly not
+ * existing — three people splitting a court is the common case here, not an
+ * edge one. The remainder goes to the earliest players in the list, which is
+ * arbitrary but consistent, and it is a single fils.
+ */
+function splitEvenly(total, n) {
+  if (n <= 0) return [];
+  const t = cents(total);
+  const base = Math.trunc(t / n);
+  let rem = t - base * n;
+  return Array.from({ length: n }, () => {
+    const extra = rem > 0 ? 1 : 0;
+    rem -= extra;
+    return (base + extra) / 100;
+  });
+}
+
+// One pair of rows per balance-settling player, under ids derived from the
+// participant row. Rewriting a session deletes by session and inserts again, so
+// these never accumulate.
+const outId = (rowId) => `t_padel_out_${rowId}`;
+const inId = (rowId) => `t_padel_in_${rowId}`;
+
+/**
+ * The day the money moved is the day they played, not the day it was typed in.
+ *
+ * Midday rather than midnight so a date rendered west of Greenwich does not
+ * fall back onto the day before — the same reasoning, and the same bug, as the
+ * programmes in external_events.
+ */
+const onDay = (date) => (/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))
+  ? `${date}T12:00:00.000Z`
+  : new Date().toISOString());
+
+const sessionRow = (s) => s && ({ ...s, court_fee: Number(s.court_fee) || 0,
+  racket_total: Number(s.racket_total) || 0 });
+
+export const padelRepo = {
+  /**
+   * Which of a player's balances has the most credit in it.
+   *
+   * The default for a new participant, so the share comes off the pot that can
+   * absorb it rather than pushing somebody who is flush on Saturdays into the
+   * red on Mon/Thu. Only ever a default — the form offers the choice, and a
+   * person who wants it off a particular account says so.
+   *
+   * Reads the live balance the same way the rest of the app does, through the
+   * ledger view, so there is one answer to "what do they hold" and this is not
+   * a second opinion on it.
+   */
+  richestContract(playerId) {
+    const rows = ledgersRepo.forPlayer(playerId) || [];
+    const best = rows.slice().sort((a, b) =>
+      (b.present_balance - a.present_balance)
+      || String(a.contract_id).localeCompare(String(b.contract_id)))[0];
+    return best?.contract_id
+      || db.prepare('SELECT id FROM contracts ORDER BY sort, name LIMIT 1').get()?.id
+      || null;
+  },
+
+  all({ from, to } = {}) {
+    const where = [];
+    const args = [];
+    if (from) { where.push('s.date >= ?'); args.push(from); }
+    if (to) { where.push('s.date <= ?'); args.push(to); }
+    const rows = db.prepare(`
+      SELECT s.*, b.name AS booked_by_name,
+             (SELECT COUNT(*) FROM padel_players p WHERE p.session_id = s.id) AS players,
+             (SELECT COALESCE(SUM(p.amount), 0) FROM padel_players p
+               WHERE p.session_id = s.id AND p.settle = 'owes') AS owed_to_booker
+      FROM padel_sessions s
+      LEFT JOIN players b ON b.id = s.booked_by
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY s.date DESC, s.created_at DESC`).all(...args);
+    return rows.map(sessionRow);
+  },
+
+  get(id) {
+    const s = sessionRow(db.prepare(`SELECT s.*, b.name AS booked_by_name
+      FROM padel_sessions s LEFT JOIN players b ON b.id = s.booked_by
+      WHERE s.id = ?`).get(id));
+    if (!s) return null;
+    s.players = db.prepare(`
+      SELECT p.*, pl.name AS player_name, c.name AS contract_name
+      FROM padel_players p
+      JOIN players pl ON pl.id = p.player_id
+      LEFT JOIN contracts c ON c.id = p.contract_id
+      WHERE p.session_id = ?
+      ORDER BY pl.name`).all(id);
+    s.cost = round2(s.court_fee + s.racket_total);
+    s.allocated = round2(s.players.reduce((a, p) => a + (Number(p.amount) || 0), 0));
+    s.owed_to_booker = round2(s.players
+      .filter(p => p.settle === 'owes').reduce((a, p) => a + (Number(p.amount) || 0), 0));
+    s.off_balances = round2(s.players
+      .filter(p => p.settle === 'balance').reduce((a, p) => a + (Number(p.amount) || 0), 0));
+    return s;
+  },
+
+  /**
+   * Work out what each person owes, without writing anything.
+   *
+   * Exposed because the screen shows the split BEFORE it is committed — the
+   * whole question on the night is "so what do I owe you", and an answer that
+   * only appears after you have charged four people is the wrong way round.
+   * save() calls this too, so what was shown is exactly what is written.
+   */
+  price({ court_fee = 0, racket_total = 0, booked_by = null, players = [] }) {
+    const list = players.filter(p => p && p.player_id);
+    const courtParts = splitEvenly(court_fee, list.length);
+    const racketeers = list.filter(p => p.needs_racket);
+    const racketParts = splitEvenly(racket_total, racketeers.length);
+    let r = 0;
+    const priced = list.map((p, i) => {
+      const racket = p.needs_racket ? (racketParts[r++] ?? 0) : 0;
+      return {
+        ...p,
+        court_share: courtParts[i] ?? 0,
+        racket_share: racket,
+        amount: round2((courtParts[i] ?? 0) + racket),
+      };
+    });
+    // The booker paid the venue, so their own share is settled by the act of
+    // paying. Charging them and crediting them the same figure nets to nothing
+    // and puts two confusing rows on their statement.
+    for (const p of priced) if (p.player_id === booked_by) p.settle = 'paid';
+    return {
+      cost: round2((Number(court_fee) || 0) + (Number(racket_total) || 0)),
+      allocated: round2(priced.reduce((a, p) => a + p.amount, 0)),
+      players: priced,
+    };
+  },
+
+  /**
+   * Write a session and everything it implies, in one transaction.
+   *
+   * Takes the whole session every time rather than patching parts of it: the
+   * split depends on who played and who needed a racket, so changing any one
+   * participant re-prices all of them, and a partial save would leave the
+   * shares not adding up to the court fee. The ledger rows are rebuilt from
+   * scratch for the same reason.
+   */
+  save(payload = {}, { createdBy = null } = {}) {
+    const {
+      id, date, court = '', court_fee = 0, racket_total = 0,
+      booked_by = null, notes = '', players = [],
+    } = payload;
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) {
+      throw new Error('A session needs the date it was played (YYYY-MM-DD)');
+    }
+    const list = (players || []).filter(p => p && p.player_id);
+    if (!list.length) throw new Error('A session needs at least one player');
+    const seen = new Set();
+    for (const p of list) {
+      if (seen.has(p.player_id)) throw new Error('Somebody is in this session twice');
+      seen.add(p.player_id);
+    }
+    if (Number(court_fee) < 0 || Number(racket_total) < 0) {
+      throw new Error('A cost cannot be negative');
+    }
+    if (booked_by && !seen.has(booked_by)) {
+      // Not a rule of the world — somebody can book a court they do not play on
+      // — but it is nearly always a mis-click, and the alternative is a session
+      // where the person being credited is not on the list of people splitting
+      // it, which reads as a mistake to anybody who sees it later.
+      throw new Error('Whoever booked it has to be one of the players');
+    }
+    if (Number(racket_total) > 0 && !list.some(p => p.needs_racket)) {
+      throw new Error('Rackets were paid for but nobody is marked as needing one');
+    }
+
+    const priced = this.price({ court_fee, racket_total, booked_by, players: list });
+    // The arithmetic proof, taken before anything is written rather than
+    // trusted: every fils of what the night cost is on somebody, and no fils
+    // that was not spent is on anybody.
+    if (Math.abs(priced.allocated - priced.cost) > 0.001) {
+      throw new Error(`The shares come to ${priced.allocated} but the night cost ${priced.cost}`);
+    }
+
+    const sessionId = id || `pd_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`;
+    const now = new Date().toISOString();
+
+    db.exec('BEGIN');
+    try {
+      const existing = db.prepare('SELECT id FROM padel_sessions WHERE id = ?').get(sessionId);
+      if (existing) {
+        db.prepare(`UPDATE padel_sessions SET date=?, court=?, court_fee=?, racket_total=?,
+          booked_by=?, notes=? WHERE id=?`)
+          .run(date, String(court || '').trim(), round2(court_fee), round2(racket_total),
+            booked_by || null, String(notes || '').trim(), sessionId);
+      } else {
+        db.prepare(`INSERT INTO padel_sessions
+          (id, date, court, court_fee, racket_total, booked_by, notes, created_at)
+          VALUES (?,?,?,?,?,?,?,?)`)
+          .run(sessionId, date, String(court || '').trim(), round2(court_fee),
+            round2(racket_total), booked_by || null, String(notes || '').trim(), now);
+      }
+
+      // Everything below the session is rebuilt, so an edit cannot leave a
+      // debit behind for somebody who is no longer on the list.
+      for (const old of db.prepare('SELECT id FROM padel_players WHERE session_id = ?')
+        .all(sessionId)) {
+        db.prepare('DELETE FROM transactions WHERE id IN (?, ?)').run(outId(old.id), inId(old.id));
+      }
+      db.prepare('DELETE FROM padel_players WHERE session_id = ?').run(sessionId);
+
+      const insPlayer = db.prepare(`INSERT INTO padel_players
+        (id, session_id, player_id, needs_racket, settle, contract_id, amount)
+        VALUES (?,?,?,?,?,?,?)`);
+      const insTxn = db.prepare(`INSERT INTO transactions
+        (id, player_id, contract_id, type, amount, description, related_player_id,
+         status, created_by, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,'approved',?,?,?)`);
+
+      for (const p of priced.players) {
+        const rowId = `pp_${sessionId}_${p.player_id}`;
+        const settle = ['balance', 'paid', 'owes'].includes(p.settle) ? p.settle : 'balance';
+        const contractId = settle === 'balance'
+          ? (p.contract_id || this.richestContract(p.player_id)) : null;
+        insPlayer.run(rowId, sessionId, p.player_id, p.needs_racket ? 1 : 0,
+          settle, contractId, p.amount);
+
+        if (settle !== 'balance' || p.amount <= 0) continue;
+        if (!booked_by) {
+          throw new Error('Say who booked the court — a share off a balance has to be '
+            + 'credited to whoever paid the venue');
+        }
+        if (!contractId) throw new Error(`${p.player_name || p.player_id} has no balance to charge`);
+
+        const where = `${court ? `${court}, ` : ''}${date}`;
+        // Two rows, not one. A debit with no matching credit is money leaving
+        // the club's books, and the whole claim this file makes is that padel
+        // creates none and destroys none.
+        //
+        // Both legs land on the SAME contract — the payer's, not the booker's.
+        // Crediting the booker on whichever pot he happens to be richest in
+        // would still balance club-wide while quietly moving liability from
+        // Mon/Thu to Saturdays, and a contract total that moves with no event
+        // behind it is exactly the kind of drift that takes a day to explain.
+        // Every contract stays flat, not just the club.
+        insTxn.run(outId(rowId), p.player_id, contractId, 'transfer_out', -p.amount,
+          `Padel ${where} — share paid to ${bookerName(booked_by)}`, booked_by,
+          createdBy, onDay(date), now);
+        insTxn.run(inId(rowId), booked_by, contractId, 'transfer_in', p.amount,
+          `Padel ${where} — ${playerName(p.player_id)}'s share`, p.player_id,
+          createdBy, onDay(date), now);
+      }
+
+      // The books must be flat. Taken from the rows as they now stand in the
+      // database rather than from the figures above, because the question is
+      // what was actually written.
+      const net = db.prepare(`SELECT COALESCE(SUM(amount), 0) n FROM transactions
+        WHERE id LIKE ? OR id LIKE ?`)
+        .get(`t_padel_out_pp_${sessionId}_%`, `t_padel_in_pp_${sessionId}_%`).n;
+      if (Math.abs(net) > 0.001) {
+        throw new Error(`Padel moved ${round2(net)} into existence, so nothing was saved`);
+      }
+
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    return this.get(sessionId);
+  },
+
+  remove(id) {
+    db.exec('BEGIN');
+    try {
+      for (const old of db.prepare('SELECT id FROM padel_players WHERE session_id = ?').all(id)) {
+        db.prepare('DELETE FROM transactions WHERE id IN (?, ?)').run(outId(old.id), inId(old.id));
+      }
+      db.prepare('DELETE FROM padel_players WHERE session_id = ?').run(id);
+      db.prepare('DELETE FROM padel_sessions WHERE id = ?').run(id);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    return { ok: true };
+  },
+
+  /**
+   * What is still owed in cash, by whom, to whom.
+   *
+   * None of it is on a balance — it is money between two people — so it exists
+   * nowhere else in the app and would simply be forgotten without this.
+   */
+  outstanding() {
+    return db.prepare(`
+      SELECT s.id AS session_id, s.date, s.court, p.amount,
+             pl.name AS player_name, b.name AS booked_by_name
+      FROM padel_players p
+      JOIN padel_sessions s ON s.id = p.session_id
+      JOIN players pl ON pl.id = p.player_id
+      LEFT JOIN players b ON b.id = s.booked_by
+      WHERE p.settle = 'owes' AND p.amount > 0
+      ORDER BY s.date DESC, pl.name`).all();
+  },
+};
+
+function playerName(id) {
+  return db.prepare('SELECT name FROM players WHERE id = ?').get(id)?.name || 'somebody';
+}
+const bookerName = playerName;

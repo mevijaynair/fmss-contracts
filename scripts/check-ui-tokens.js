@@ -35,6 +35,9 @@ const HOOK_CLASSES = new Set([
   'att-tier', 'att-amt', 'att-method', 'att-paid',
   'player-type-select', 'charged-to-select', 'charge-delta', 'fund-select',
   'ch-team', 'ch-capt', 'ch-paid', 'ch-mode', 'ch-payer', 'ch-fund', 'gw-pick',
+  // Padel's row controls. They wear the charge-row styling the football
+  // panel already defines; these names are only how the handlers find them.
+  'pd-settle', 'pd-fund', 'pd-racket', 'pd-booker',
 ]);
 
 // A line carrying this marker is allowed a raw colour (domain data, e.g. kit colours).

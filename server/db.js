@@ -1273,6 +1273,56 @@ export function initSchema() {
           'The card as it stood when rate history began', new Date().toISOString());
       }
     },
+    // padel: a court booked by one person and split between whoever turned up.
+    //
+    // Deliberately NOT a contract with gameweeks. Football and padel look alike
+    // from a distance — people turn up, somebody pays, everyone owes a share —
+    // but the money runs the other way. In football the CLUB buys the pitch and
+    // sells places, so a night has takings, a cost and a profit that belongs in
+    // the kitty. In padel one of the players books the court on their own card
+    // and the others owe HIM, not the club. The club is only the bookkeeper of
+    // who holds credit, so a padel night must move money BETWEEN balances and
+    // never into the pot or through the cashier. Modelled as gameweeks it would
+    // have written a kitty line on every session and quietly invented club
+    // income out of four people splitting a court.
+    () => {
+      try {
+        db.prepare('SELECT id FROM padel_sessions LIMIT 1').get();
+      } catch {
+        db.exec(`CREATE TABLE padel_sessions (
+          id            TEXT PRIMARY KEY,
+          date          TEXT NOT NULL,
+          court         TEXT NOT NULL DEFAULT '',
+          court_fee     REAL NOT NULL DEFAULT 0,
+          racket_total  REAL NOT NULL DEFAULT 0,
+          booked_by     TEXT REFERENCES players(id),
+          notes         TEXT NOT NULL DEFAULT '',
+          created_at    TEXT NOT NULL
+        )`);
+        db.exec(`CREATE TABLE padel_players (
+          id            TEXT PRIMARY KEY,
+          session_id    TEXT NOT NULL REFERENCES padel_sessions(id) ON DELETE CASCADE,
+          player_id     TEXT NOT NULL REFERENCES players(id),
+          needs_racket  INTEGER NOT NULL DEFAULT 0,
+          -- How this person's share is settled. 'balance' moves credit from
+          -- them to whoever booked; 'paid' is cash handed over on the day and
+          -- touches nothing; 'owes' is cash promised and not yet handed over,
+          -- which is between the two of them and so also touches nothing.
+          settle        TEXT NOT NULL DEFAULT 'balance'
+                        CHECK (settle IN ('balance', 'paid', 'owes')),
+          -- Which of their balances it comes off, for 'balance' only.
+          contract_id   TEXT REFERENCES contracts(id),
+          -- Stored, not recomputed on read: a share is a division with a
+          -- remainder in it, and the figure somebody was actually charged must
+          -- not change because a later edit moved the rounding somewhere else.
+          amount        REAL NOT NULL DEFAULT 0,
+          UNIQUE (session_id, player_id)
+        )`);
+        db.exec('CREATE INDEX IF NOT EXISTS idx_padel_sess_date ON padel_sessions(date)');
+        db.exec('CREATE INDEX IF NOT EXISTS idx_padel_pl_session ON padel_players(session_id)');
+        db.exec('CREATE INDEX IF NOT EXISTS idx_padel_pl_player ON padel_players(player_id)');
+      }
+    },
   ];
   for (const mig of migrations) mig();
 }

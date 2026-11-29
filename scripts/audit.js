@@ -434,6 +434,83 @@ if (freeNights.length) {
     + ' — each one adds its whole takings to the pot');
 }
 
+/* ============================= 4c. Padel moves money, it does not make any ===
+   A padel session is four people splitting a court one of them paid for. The
+   club is the bookkeeper and nothing else: every fils debited from one balance
+   must be credited to another, the shares must add up to what the night cost,
+   and none of it may reach the pot or the cashier. Recomputed here from the
+   session rows, not from the repo that wrote them. */
+section('4c. Padel splits the court and creates no money');
+
+const padelSessions = db.prepare(`
+  SELECT s.id, s.date, s.court, s.court_fee, s.racket_total, s.booked_by,
+         (SELECT COUNT(*) FROM padel_players p WHERE p.session_id = s.id) AS n,
+         (SELECT COALESCE(SUM(p.amount), 0) FROM padel_players p
+           WHERE p.session_id = s.id) AS allocated
+  FROM padel_sessions s ORDER BY s.date`).all();
+
+const misSplit = padelSessions.filter(s =>
+  !near(s.allocated, r2((s.court_fee || 0) + (s.racket_total || 0))));
+ok('every padel session is split to the fils', misSplit.length === 0,
+  misSplit.slice(0, 5).map(s =>
+    `${s.date}: shares ${r2(s.allocated)}, night cost ${r2((s.court_fee || 0) + (s.racket_total || 0))}`)
+    .join('; '));
+
+// The pair rule. Each balance-settling participant owns exactly two rows that
+// cancel; a lone leg is money appearing or vanishing.
+const padelNet = db.prepare(
+  "SELECT COALESCE(SUM(amount), 0) n FROM transactions WHERE id LIKE 't_padel_%'").get().n;
+ok('padel transactions net to nothing', near(padelNet, 0), `they net ${r2(padelNet)}`);
+
+const lonely = db.prepare(`
+  SELECT p.id FROM padel_players p
+  WHERE p.settle = 'balance' AND p.amount > 0
+    AND ((SELECT COUNT(*) FROM transactions t
+          WHERE t.id = 't_padel_out_' || p.id) <> 1
+      OR (SELECT COUNT(*) FROM transactions t
+          WHERE t.id = 't_padel_in_' || p.id) <> 1)`).all();
+ok('every padel share off a balance has both its legs', lonely.length === 0,
+  `${lonely.length} share(s) with a leg missing`);
+
+// The other direction: a padel transaction whose participant row has gone, or
+// which belongs to a settlement that should have moved nothing at all.
+const strayPadel = db.prepare(`
+  SELECT t.id FROM transactions t WHERE t.id LIKE 't_padel_%'
+    AND NOT EXISTS (SELECT 1 FROM padel_players p
+      WHERE t.id IN ('t_padel_out_' || p.id, 't_padel_in_' || p.id)
+        AND p.settle = 'balance')`).all();
+ok('no padel charge outlived the session it came from', strayPadel.length === 0,
+  strayPadel.slice(0, 5).map(t => t.id).join(', '));
+
+/* Cash between two players is between two players. A share marked paid on the
+   day, or still owed to whoever booked, must have left no trace in a balance —
+   putting it in one would make the club a party to a debt it is not owed and
+   cannot collect. */
+const cashInLedger = db.prepare(`
+  SELECT p.id FROM padel_players p WHERE p.settle IN ('paid', 'owes')
+    AND EXISTS (SELECT 1 FROM transactions t
+      WHERE t.id IN ('t_padel_out_' || p.id, 't_padel_in_' || p.id))`).all();
+ok('cash settled between players reached no balance', cashInLedger.length === 0,
+  `${cashInLedger.length} share(s)`);
+
+const padelInPot = db.prepare(
+  "SELECT COUNT(*) c FROM kitty WHERE scope IN (SELECT id FROM padel_sessions)").get().c;
+ok('no padel session reached the kitty', padelInPot === 0, `${padelInPot} row(s)`);
+
+sectionDone(6);
+
+if (padelSessions.length) {
+  const owed = db.prepare(`SELECT COALESCE(SUM(amount), 0) n FROM padel_players
+    WHERE settle = 'owes'`).get().n;
+  const spent = padelSessions.reduce((a, s) => a + (s.court_fee || 0) + (s.racket_total || 0), 0);
+  console.log(`  info  ${padelSessions.length} padel session(s), ${r2(spent)} of court and rackets`
+    + ' split between the people who played');
+  if (owed > 0.005) {
+    console.log(`        ${r2(owed)} still owed in cash to whoever booked —`
+      + ' no balance is waiting on it');
+  }
+}
+
 /* ================================================== 5. Analytics, recomputed ==
    The record every rate and streak on the Results screen is built from. This
    was wrong in production twice, both times because the code agreed with

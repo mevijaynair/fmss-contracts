@@ -78,6 +78,7 @@ import { initPlayers, loadPlayers } from './modules/players.js';
 import { initContributions, loadContributions } from './modules/contributions.js';
 import { initGameweeks, loadGameweeks } from './modules/gameweeks.js';
 import { initKitty, loadKitty } from './modules/kitty.js';
+import { initPadel, loadPadel } from './modules/padel.js';
 import { initFinance, loadFinance } from './modules/finance.js';
 import { initSettings, loadSettings } from './modules/settings.js';
 import { initLogins, loadLogins } from './modules/logins.js';
@@ -92,6 +93,7 @@ const LOADERS = {
   players: loadPlayers,
   contributions: loadContributions,
   gameweeks: loadGameweeks,
+  padel: loadPadel,
   kitty: loadKitty,
   finance: loadFinance,
   events: loadExternalEvents,
@@ -162,7 +164,7 @@ async function start() {
   store.activeContract = defaultContract();
   store.user = user;
 
-  initResults(); initGameday(); initPlayers(); initContributions(); initGameweeks(); initKitty(); initSettings();
+  initResults(); initGameday(); initPlayers(); initContributions(); initGameweeks(); initKitty(); initPadel(); initSettings();
   if (user?.role === 'admin') {
     initLogins(); initExternalEvents(); initOpeningBalances(); initFinance();
   }

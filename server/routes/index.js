@@ -20,6 +20,7 @@ import { externalEventsRepo } from '../repos/external_events.js';
 import { openingBalancesRepo } from '../repos/opening_balances.js';
 import { gameResultsRepo } from '../repos/game_results.js';
 import { gameFinancingRepo } from '../repos/game_financing.js';
+import { padelRepo } from '../repos/padel.js';
 import { playerRelationshipsRepo } from '../repos/player_relationships.js';
 import { outsidePlayersRepo } from '../repos/outside_players.js';
 import { kittyOpeningBalanceRepo } from '../repos/kitty_opening_balance.js';
@@ -947,6 +948,47 @@ r.post('/admin/import/results', wrap((req) => {
     skipped: parsed.skipped,
     unmatched: parsed.unmatched,
   };
+}));
+
+// ---- padel ----
+// Reading is open to any signed-in member: it is their own money in there, and
+// the share they owe is the whole question on the night. Writing is admin, like
+// every other thing that moves a balance.
+r.get('/padel', wrap((req) => padelRepo.all({ from: req.query.from, to: req.query.to })));
+r.get('/padel/outstanding', wrap(() => padelRepo.outstanding()));
+r.get('/padel/:id', wrap((req) => {
+  const s = padelRepo.get(req.params.id);
+  if (!s) throw new Error('Session not found');
+  return s;
+}));
+// What it would come to, written nowhere. The screen asks this as the numbers
+// are typed, because "so what do I owe you" is the question being answered and
+// seeing the answer only after four people have been charged is backwards.
+r.post('/padel/price', wrap((req) => {
+  requireAdmin(req);
+  return padelRepo.price(req.body || {});
+}));
+r.post('/padel', wrap((req) => {
+  requireAdmin(req);
+  return padelRepo.save(req.body, { createdBy: req.user.id });
+}));
+r.put('/padel/:id', wrap((req) => {
+  requireAdmin(req);
+  return padelRepo.save({ ...req.body, id: req.params.id }, { createdBy: req.user.id });
+}));
+r.delete('/padel/:id', wrap((req) => {
+  requireAdmin(req);
+  return padelRepo.remove(req.params.id);
+}));
+// Which balance a share would come off if nobody says otherwise — the one with
+// the most credit in it.
+r.get('/padel-default-contract/:playerId', wrap((req) => {
+  // Admin only, though it tells you little that the standing sheet does not:
+  // it exists for the entry form, and a route that reads a player id out of
+  // the URL and answers about THAT player is one to keep shut unless there is
+  // a reason to open it.
+  requireAdmin(req);
+  return { contract_id: padelRepo.richestContract(req.params.playerId) };
 }));
 
 // ---- whole-database backup ----
