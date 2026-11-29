@@ -519,6 +519,13 @@ r.delete('/gameweeks/:id', wrap((req) => { requireAdmin(req); gameweeksRepo.remo
 // A game filed under the wrong contract. Moves the ledger it settles against,
 // the pitch cost and the venue booking it is priced from, together — see
 // moveToContract, which refuses unless nobody's total moves.
+// The night it was actually played. Its own endpoint rather than part of the
+// metadata patch, because it reconciles every balance and rolls back on drift
+// — a date is not a label like a score or a comment.
+r.post('/gameweeks/:id/date', wrap((req) => {
+  requireAdmin(req);
+  return gameweeksRepo.changeDate(req.params.id, req.body?.date);
+}));
 r.post('/gameweeks/:id/move', wrap((req) => {
   requireAdmin(req);
   const { contract_id, cost_per_gw } = req.body || {};

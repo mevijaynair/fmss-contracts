@@ -620,6 +620,18 @@ async function detail(id) {
         ${g.historical
     ? (g.score ? `<h4 class="mini-h">Result</h4><p class="muted">${esc(g.score)}</p>` : '')
     : `
+        <!-- The night it was played. A date typed wrong is the easiest
+             mistake there is and until now the only cure was deleting the
+             game and entering twelve people again — so it sat wrong, the
+             real night read as never played, and twelve people's "last
+             played" was out by three days. -->
+        <div class="form-group">
+          <label for="gwDate">Played on</label>
+          <input type="date" id="gwDate" value="${esc(String(g.date).slice(0, 10))}">
+          <p class="hint" id="gwDateNote" style="margin:0.3rem 0 0">
+            Change it if the game went in under the wrong night. Nobody is charged
+            anything different — only the date moves.</p>
+        </div>
         <!-- The score used to be two modals deep, in a form built for bulk
              charge surgery. It is one short line of text about the game you
              already have open, so it belongs here. -->
@@ -725,6 +737,42 @@ async function detail(id) {
   // Nothing to save — every control writes as it changes — but a panel with no
   // way out but the ✕ reads as an unfinished form. Done just closes it.
   document.querySelector('[data-gw-done]')?.addEventListener('click', closeModal);
+
+  /**
+   * Moving a game to the night it was actually played.
+   *
+   * Confirmed first, unlike the score beside it: a score is a label and this
+   * re-files the whole night — the fixture list, the pot's entry, and twelve
+   * people's record of when they last turned out. The server reconciles every
+   * balance and rolls the move back if one shifts, so the risk is to the
+   * record rather than to the money, but it is still not a thing to do by
+   * tabbing past a field.
+   */
+  const dateBox = $('gwDate');
+  if (dateBox) {
+    const was = String(g.date).slice(0, 10);
+    dateBox.addEventListener('change', async () => {
+      const to = dateBox.value;
+      if (!to || to === was) return;
+      if (!confirm(`Move this game from ${fmtDate(was)} to ${fmtDate(to)}?`
+        + '\n\nNobody is charged anything different. The game simply moves to the'
+        + ' other night, and the one it came from goes back to being unaccounted for.')) {
+        dateBox.value = was;
+        return;
+      }
+      try {
+        const moved = await api.post(`/gameweeks/${id}/date`, { date: to });
+        toast(`Moved to ${fmtDate(to)} ✓`);
+        if (moved?.rate_card_note) toast(moved.rate_card_note);
+        closeModal();
+        render();
+        renderSchedule();
+      } catch (e) {
+        dateBox.value = was;
+        toast(e.message, true);
+      }
+    });
+  }
 
   const scoreBox = $('gwScore');
   if (scoreBox) {

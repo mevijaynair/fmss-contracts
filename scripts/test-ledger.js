@@ -2801,6 +2801,54 @@ test('the unpaid nights behind a cash debt are listed, not just counted', () => 
     .filter(r => r.player_id === walkup).length, 1);
 });
 
+
+/* ---- putting a game on the night it was actually played --------------- */
+// The easiest mistake on the whole app, and the one whose cure used to be
+// deleting the game and entering twelve people again.
+
+test('a game moves to another night and nobody is charged differently', () => {
+  const gid = game();
+  db.prepare("UPDATE gameweeks SET date = '2027-03-01', cost_per_gw = 220 WHERE id = ?").run(gid);
+  charge(gid, 'p1', 35);
+  charge(gid, 'p2', 35);
+  gameweeksRepo.recomputeGameKitty(gid);
+  const before = { p1: balanceOf('p1'), p2: balanceOf('p2'), pot: kittyOf(gid) };
+
+  const moved = gameweeksRepo.changeDate(gid, '2027-03-04');
+  assert.equal(moved.date, '2027-03-04');
+  assert.equal(moved.moved_from, '2027-03-01');
+  assert.equal(balanceOf('p1'), before.p1, 'somebody was charged differently');
+  assert.equal(balanceOf('p2'), before.p2);
+  assert.equal(kittyOf(gid), before.pot, 'the pot changed on a date correction');
+
+  // The pot's own entry moved with the game, rather than being left on a night
+  // nothing happened.
+  const row = db.prepare("SELECT date, label FROM kitty WHERE scope = ?").get(gid);
+  assert.equal(row.date, '2027-03-04');
+  assert.ok(row.label.includes('2027-03-04'), `label still says: ${row.label}`);
+});
+
+test('a game cannot be moved onto a night the club is already playing', () => {
+  const a = game();
+  const b = game();
+  db.prepare("UPDATE gameweeks SET date = '2026-12-07' WHERE id = ?").run(a);
+  db.prepare("UPDATE gameweeks SET date = '2026-12-10' WHERE id = ?").run(b);
+  assert.throws(() => gameweeksRepo.changeDate(b, '2026-12-07'), /already a/i);
+  assert.equal(db.prepare('SELECT date FROM gameweeks WHERE id = ?').get(b).date, '2026-12-10',
+    'the refused move was applied anyway');
+});
+
+test('a date that is not a date is refused, and a historical game cannot move', () => {
+  const gid = game();
+  db.prepare("UPDATE gameweeks SET date = '2026-12-14' WHERE id = ?").run(gid);
+  assert.throws(() => gameweeksRepo.changeDate(gid, 'thursday'), /needs a date/i);
+  assert.throws(() => gameweeksRepo.changeDate(gid, ''), /needs a date/i);
+
+  const old = game(1);
+  db.prepare("UPDATE gameweeks SET date = '2026-02-02' WHERE id = ?").run(old);
+  assert.throws(() => gameweeksRepo.changeDate(old, '2026-02-05'), /baseline/i);
+});
+
 test('moving somebody to the guest list is free when it moves nothing', () => {
   // The ordinary case, and the one this exists for: a walk-up sitting in the
   // ledger at zero who was never a member.

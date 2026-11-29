@@ -294,6 +294,86 @@ export const gameweeksRepo = {
    * a charge changing which balance it comes off moves it between two of their
    * pockets and must not alter what is in them altogether.
    */
+  /**
+   * Put a game on the night it was actually played.
+   *
+   * A date typed wrong is the easiest mistake on the whole app and, until now,
+   * the only cure was deleting the game and entering twelve people again. It is
+   * also a mistake with consequences: the night sits under the wrong fixture,
+   * the real one reads as never played, and every "last played" date for twelve
+   * people is out by three days.
+   *
+   * The money does not move. Deliberately: a date can cross a rate card, and
+   * re-pricing a night because somebody fixed a typo would quietly change what
+   * twelve people owe. So the charges are left exactly as they are, every
+   * balance is reconciled before and after, and the move is rolled back if a
+   * single one of them shifts. If the new date falls under a different card,
+   * that is reported rather than acted on — repricing is `reprice-games.js`,
+   * which is a decision somebody makes on purpose.
+   *
+   * What DOES follow the game: its kitty line, which carries the date it was
+   * earned on, and its place in the fixture list.
+   */
+  changeDate(gameweekId, newDate) {
+    const gw = db.prepare('SELECT * FROM gameweeks WHERE id = ?').get(gameweekId);
+    if (!gw) throw new Error('No such game');
+    const date = String(newDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('A game needs a date (YYYY-MM-DD)');
+    if (date === gw.date) return this.get(gameweekId);
+    if (gw.historical) {
+      throw new Error('A historical game is inside the opening baseline — '
+        + 'moving its date would move money the baseline already accounts for');
+    }
+    assertDateFree(date, gameweekId);
+
+    const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const settlers = db.prepare(
+      'SELECT DISTINCT COALESCE(charged_to, player_id) AS pid FROM charges WHERE gameweek_id = ?')
+      .all(gameweekId).map(r => r.pid);
+    const totalFor = (pid) => r2(ledgersRepo.forPlayer(pid)
+      .reduce((s, l) => s + l.present_balance, 0));
+    const before = Object.fromEntries(settlers.map(p => [p, totalFor(p)]));
+
+    db.exec('BEGIN');
+    try {
+      db.prepare('UPDATE gameweeks SET date = ? WHERE id = ?').run(date, gameweekId);
+      // The pot records what a night earned ON that night, so the entry moves
+      // with it. Rebuilt rather than patched, so the label says the new date
+      // too — a line reading "Game on 2026-11-23" under a game played on the
+      // 26th is the same confusion one level down.
+      recomputeGameKitty(gameweekId);
+
+      const drift = settlers
+        .map(p => [p, before[p], totalFor(p)])
+        .filter(([, was, now]) => was !== now)
+        .map(([p, was, now]) => `${p}: ${was} -> ${now}`);
+      if (drift.length) {
+        throw new Error('Changing the date would have changed what people hold, '
+          + `so nothing was done: ${drift.join('; ')}`);
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+
+    // Said, not done. The night now falls under a different price, and whether
+    // to apply it is a decision with twelve people's money in it.
+    const wasCard = contractsRepo.cardOn(gw.contract_id, gw.date);
+    const nowCard = contractsRepo.cardOn(gw.contract_id, date);
+    const repriced = wasCard?.id !== nowCard?.id;
+    return {
+      ...this.get(gameweekId),
+      moved_from: gw.date,
+      rate_card_changed: repriced,
+      rate_card_note: repriced
+        ? `${gw.date} and ${date} fall under different rate cards. The charges were `
+          + 'left exactly as they were — nobody\'s balance moved. Reprice the night '
+          + 'deliberately if that is what you want.'
+        : null,
+    };
+  },
+
   moveToContract(gameweekId, contractId, { costPerGw = null } = {}) {
     const gw = db.prepare('SELECT * FROM gameweeks WHERE id = ?').get(gameweekId);
     if (!gw) throw new Error('No such game');
