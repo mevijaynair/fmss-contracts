@@ -9,7 +9,7 @@
 // charged is the wrong way round.
 import { api } from '../api.js';
 import { store, toast } from '../store.js';
-import { $, esc, fmtDate, openModal, closeModal } from '../util.js';
+import { $, esc, fmtDate, balCell, openModal, closeModal } from '../util.js';
 
 /**
  * Money, to the fils, because here it has to add up on screen.
@@ -57,6 +57,15 @@ function splitEvenly(total, n) {
 // only one of the two. A share can only come off an account its owner holds,
 // and can only be credited to a booker who holds the same one.
 let holds = new Map();
+
+// Whether this person may record a session, or is only reading. An ordinary
+// member can open the screen — it is their money — but only the admin and
+// whoever looks after padel can write.
+let canEdit = false;
+
+// 'sessions' is the working list; 'standing' is the sheet that goes to the
+// group. Two shapes of the same money, the way Contributions already does it.
+let shape = 'sessions';
 
 const isGuest = (id) =>
   ((store.players || []).find(p => p.id === id)?.player_type || 'regular') === 'outside';
@@ -415,15 +424,86 @@ async function sessionForm(existing) {
   renderRows();
 }
 
+/**
+ * What this screen is, for somebody opening it for the first time.
+ *
+ * Folded away after the first visit rather than deleted, because the person
+ * running padel may be new to the whole app and the alternative to saying it
+ * here is him guessing at what 'off balance' does to somebody else's money.
+ * Reopens from the summary line at any time, and the browser remembers.
+ */
+function helpPanel() {
+  let seen = false;
+  try { seen = localStorage.getItem('fmss:padelHelp') === 'read'; } catch { /* private mode */ }
+  return `
+    <details class="gw-help" id="pdHelp"${seen ? '' : ' open'}>
+      <summary>How padel money works here — worth two minutes</summary>
+      <p><strong>The club is not in the middle of this.</strong> One of you books the
+        court and pays the venue. Everybody else owes <em>that person</em>, not the
+        club. All this screen does is work out the shares and keep track of who has
+        settled.</p>
+      <p><strong>Enter three things:</strong> what the court cost, what the rackets
+        cost altogether, and who played. The court splits between everyone; the
+        racket money splits only between the people you tick. The shares update as
+        you type, so you can read out what each person owes before you save
+        anything.</p>
+      <p><strong>Then say how each person settled.</strong> Three choices and they
+        mean quite different things:</p>
+      <ul>
+        <li><strong>off balance</strong> — they have football credit with the club and
+          want to use it. Their credit goes down and <em>yours goes up by the same</em>,
+          because you are the one out of pocket. Nothing else in the club moves.</li>
+        <li><strong>paid on the day</strong> — they handed you cash. Done; the app just
+          records that it happened.</li>
+        <li><strong>owes it still</strong> — they will pay you later. Nothing moves, and
+          they stay on the chase list until you change it.</li>
+      </ul>
+      <p><strong>Guests can play.</strong> They keep no account with the club, so they
+        always settle in cash with you — paid, or still owed. The app tracks it so
+        nothing is forgotten, but no balance is involved.</p>
+      <p><strong>Two things you cannot get wrong, because the screen will not let
+        you:</strong> the shares always add up to exactly what the night cost, and
+        credit can only move between two people who both keep the same account. If
+        somebody shows <em>no shared account</em>, settle that one in cash.</p>
+      <p><strong>When you are done</strong>, open <em>Standing sheet</em> at the top,
+        check it, and copy it into the group. It says who has settled and who still
+        owes you — and nothing about the football money beyond the credit each
+        person has left.</p>
+    </details>`;
+}
+
+/** Remember that the help has been read, so it folds away next time. */
+function wireHelp() {
+  $('pdHelp')?.addEventListener('toggle', (e) => {
+    try {
+      localStorage.setItem('fmss:padelHelp', e.target.open ? 'reading' : 'read');
+    } catch { /* private mode: it simply opens every time */ }
+  });
+}
+
+/** The two shapes of the same money: the working list, and the sheet. */
+function shapeBar() {
+  return `<span class="seg" id="pdShape">
+    ${[['sessions', 'Sessions', 'Every night, and who settled how'],
+    ['standing', 'Standing sheet', 'Where each person stands, ready to send']]
+.map(([id, label, why]) => `<button data-shape="${id}" title="${why}"
+      class="${shape === id ? 'active' : ''}">${label}</button>`).join('')}
+  </span>`;
+}
+
 async function render() {
   const host = $('pdList');
   if (!host) return;
+  if (shape === 'standing') return renderStanding();
   let sessions = [];
   try { sessions = await api.get('/padel'); } catch (e) { toast(e.message, true); return; }
 
   if (!sessions.length) {
-    host.innerHTML = `<p class="hint">No padel yet. Record a session and the court splits
-      between whoever played, off the balances they already hold.</p>`;
+    host.innerHTML = helpPanel() + `<p class="hint" style="margin-top:.8rem">
+      No padel recorded yet.${canEdit
+    ? ' Press <strong>New session</strong> above and put in what the court cost and who played.'
+    : ' Nothing to show you yet.'}</p>`;
+    wireHelp();
     return;
   }
 
@@ -431,12 +511,13 @@ async function render() {
   const spent = sessions.reduce((a, s) =>
     a + (Number(s.court_fee) || 0) + (Number(s.racket_total) || 0), 0);
 
-  host.innerHTML = `
+  host.innerHTML = helpPanel() + `
     <div class="filter-bar">
       <div class="hint" style="flex:1">
         <strong>${sessions.length}</strong> session(s) · ${fils(spent)} of court and rackets split
         ${owed > 0 ? `· <strong>${fils(owed)}</strong> still owed in cash to whoever booked` : ''}
       </div>
+      ${shapeBar()}
     </div>
     <div class="table-scroll">
       <table class="sams-table">
@@ -453,22 +534,174 @@ async function render() {
             <td>${Number(s.owed_to_booker) > 0
     ? `<span style="color:var(--warning);font-weight:600">${fils(s.owed_to_booker)}</span>`
     : '<span class="hint">—</span>'}</td>
-            <td class="row-actions"><button class="btn btn-sm" data-edit="${esc(s.id)}"
-              style="padding:0.3rem 0.6rem">✏️</button></td>
+            <td class="row-actions">${canEdit
+    ? `<button class="btn btn-sm" data-edit="${esc(s.id)}"
+              style="padding:0.3rem 0.6rem" title="Open and change this session">✏️</button>`
+    : '<span class="hint" title="Reading only — the admin and whoever looks after padel record these">👁</span>'}</td>
           </tr>`).join('')}</tbody>
       </table>
     </div>`;
 
+  wireHelp();
+  wireShape(host);
   const open = async (id) => {
-    try { await sessionForm(await api.get(`/padel/${id}`)); }
-    catch (e) { toast(e.message, true); }
+    try {
+      const session = await api.get(`/padel/${id}`);
+      if (canEdit) await sessionForm(session);
+      else readOnly(session);
+    } catch (e) { toast(e.message, true); }
   };
   host.querySelectorAll('tr[data-open]').forEach(tr =>
     tr.addEventListener('click', () => open(tr.dataset.open)));
 }
 
-export function initPadel() {
-  $('pdNew')?.addEventListener('click', () => {
+/** Switch between the working list and the sheet. */
+function wireShape(host) {
+  host.querySelectorAll('#pdShape button').forEach(b =>
+    b.addEventListener('click', () => { shape = b.dataset.shape; render(); }));
+}
+
+/**
+ * A session as a member sees it: what it cost, who played, what each owed and
+ * how they settled. No controls, because they have nothing to change — but
+ * also no secrets, because it is their money in the list.
+ */
+function readOnly(s) {
+  const how = { balance: 'off balance', paid: 'paid on the day', owes: 'still to pay' };
+  openModal(`Padel · ${fmtDate(s.date)}`, `
+    <p class="hint">${esc(s.court || 'Padel')} · ${fils(s.cost)} between ${s.players.length}
+      ${s.racket_total ? `(court ${fils(s.court_fee)} + rackets ${fils(s.racket_total)})` : ''}
+      ${s.booked_by_name ? `· booked and paid by <strong>${esc(s.booked_by_name)}</strong>` : ''}</p>
+    <div class="panel-scroll">
+      ${s.players.map(p => `<div class="panel-row">
+        <strong>${esc(p.player_name)}</strong>
+        <span class="hint">${p.player_id === s.booked_by
+    ? 'paid the court' : esc(how[p.settle] || p.settle)}</span>
+        <span>${fils(p.amount)}</span></div>`).join('')}
+    </div>`);
+}
+
+
+/**
+ * Where everybody stands — the sheet that goes to the group.
+ *
+ * Three columns that must never be added together, because they mean three
+ * different things: what came off a balance and is settled, what was handed
+ * over in cash and is settled, and what is still owed. Only the last one is a
+ * number anybody has to act on, so it is the one that is coloured and the one
+ * the sheet is sorted by.
+ *
+ * Beside each member, the football credit they have left — because the next
+ * question after "what do you owe me" is "can you put it on your account",
+ * and the answer would otherwise be on a different screen.
+ */
+async function renderStanding() {
+  const host = $('pdList');
+  let d;
+  try { d = await api.get('/padel/standing'); } catch (e) { toast(e.message, true); return; }
+
+  const people = (d.people || []).slice()
+    .sort((a, b) => (b.owes - a.owes) || a.name.localeCompare(b.name));
+
+  host.innerHTML = helpPanel() + `
+    <div class="filter-bar">
+      <div class="hint" style="flex:1">
+        <strong>${d.sessions}</strong> session(s) · ${fils(d.spent)} of court and rackets
+        · ${fils(d.off_balances)} off balances · ${fils(d.paid_cash)} in cash
+        ${d.owed > 0 ? `· <strong style="color:var(--warning)">${fils(d.owed)} still to come in</strong>`
+    : '· <strong style="color:var(--success)">everybody has settled</strong>'}
+      </div>
+      ${shapeBar()}
+      <button class="btn btn-sm btn-secondary" id="pdCopy"
+        title="The same sheet as plain text, ready to paste into the group">Copy as text</button>
+    </div>
+    <div class="table-scroll">
+      <table class="sams-table">
+        <thead><tr><th>Player</th><th class="num">Played</th>
+          <th class="num" title="Their share of every court and racket">Their share</th>
+          <th class="num" title="Settled: it came off their football credit">Off balance</th>
+          <th class="num" title="Settled: handed over in cash on the day">Cash paid</th>
+          <th class="num" title="Not settled: still owed to whoever booked">Still owes</th>
+          <th class="num" title="What is left on their football account, which a future share could come off">Football credit</th>
+        </tr></thead>
+        <tbody>${people.map(p => `
+          <tr>
+            <td><strong>${esc(p.name)}</strong>${
+  p.is_guest ? ' <span class="tag tag-due">guest</span>' : ''}${
+  p.booked ? ` <span class="hint" title="Booked and paid for ${p.booked} of them">booked ${p.booked}</span>` : ''}</td>
+            <td class="num">${p.sessions}</td>
+            <td class="num">${fils(p.total)}</td>
+            <td class="num"><span class="hint">${p.off_balance ? fils(p.off_balance) : '—'}</span></td>
+            <td class="num"><span class="hint">${p.paid_cash ? fils(p.paid_cash) : '—'}</span></td>
+            <td class="num">${p.owes
+    ? `<strong style="color:var(--warning)">${fils(p.owes)}</strong>`
+    : '<span class="hint">—</span>'}</td>
+            <td class="num">${p.is_guest
+    ? '<span class="hint" title="A guest keeps no account with the club">—</span>'
+    : balCell(p.balance)}</td>
+          </tr>`).join('')}</tbody>
+      </table>
+    </div>
+    <p class="hint">Off balance and cash paid are both <strong>settled</strong> — they are
+      there so the sheet shows what somebody has put in, not because anything is
+      outstanding. <strong>Still owes</strong> is the only column to act on. Football
+      credit is what each person has left with the club, which is what a future share
+      could come off.</p>
+    ${d.owed > 0 ? `<p class="hint">Somebody has paid you since? Open their session
+      and change <em>owes it still</em> to <em>paid on the day</em>, or to
+      <em>off balance</em> if they would rather it came off their credit.</p>` : ''}`;
+
+  wireHelp();
+  wireShape(host);
+  $('pdCopy')?.addEventListener('click', async (e) => {
+    const text = standingText(d, people);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Sheet copied — paste it into the group');
+    } catch {
+      const box = document.createElement('textarea');
+      box.className = 'st-fallback';
+      box.value = text;
+      e.target.after(box);
+      box.select();
+      toast('Copy did not work here — the text is selected, copy it by hand', true);
+    }
+  });
+}
+
+/** The same sheet as plain text, because where it is going is WhatsApp. */
+function standingText(d, people) {
+  const out = [`FMSS Padel — ${d.sessions} session(s), ${fils(d.spent)} of court and rackets`];
+  const owing = people.filter(p => p.owes > 0.005);
+  const settled = people.filter(p => p.owes <= 0.005);
+  if (owing.length) {
+    out.push('', `Still to settle — ${fils(d.owed)}`);
+    for (const p of owing) {
+      out.push(`  ${p.name}${p.is_guest ? ' (guest)' : ''}  ${fils(p.owes)}`
+        + (p.is_guest ? '' : `   (football credit ${fils(p.balance)})`));
+    }
+  } else {
+    out.push('', 'Everybody has settled — nothing outstanding.');
+  }
+  if (settled.length) {
+    out.push('', 'Settled');
+    for (const p of settled) {
+      const how = [p.off_balance ? `${fils(p.off_balance)} off balance` : '',
+        p.paid_cash ? `${fils(p.paid_cash)} cash` : ''].filter(Boolean).join(' + ');
+      out.push(`  ${p.name}  ${p.sessions} session(s), ${fils(p.total)}${how ? `  — ${how}` : ''}`);
+    }
+  }
+  out.push('', 'The court is split between whoever played; rackets only between',
+    'the people who hired one. Off balance means it came off football credit.');
+  return out.join('\n');
+}
+export function initPadel({ canEdit: mayEdit = false } = {}) {
+  canEdit = !!mayEdit;
+  // A button that cannot do anything is worse than no button: an ordinary
+  // member pressing it would get a refusal from the server and no idea why.
+  const add = $('pdNew');
+  if (add) add.hidden = !canEdit;
+  add?.addEventListener('click', () => {
     sessionForm(null).catch(e => toast(e.message, true));
   });
 }

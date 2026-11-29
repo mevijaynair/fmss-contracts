@@ -1273,6 +1273,26 @@ export function initSchema() {
           'The card as it stood when rate history began', new Date().toISOString());
       }
     },
+    // Looking after padel, without looking after everything else.
+    //
+    // A CAPABILITY, not a third role. Rony runs the padel side — he books the
+    // courts and pays for them — and needs to record a session and move the
+    // balances it implies. He has no business in the football ledger, the
+    // kitty, the cashier or anybody's PIN, and a 'padel_admin' role would have
+    // meant rebuilding the role check, re-deciding every screen's tier, and
+    // leaving a second kind of administrator for somebody to confuse with the
+    // first. One flag on one account says exactly what it means, and he stays
+    // an ordinary player everywhere else.
+    //
+    // Read per request rather than carried in the token, so granting it or
+    // taking it away takes effect at once instead of whenever he next signs in.
+    () => {
+      const cols = db.prepare('PRAGMA table_info(auth_users)').all();
+      if (!cols.some(c => c.name === 'can_admin_padel')) {
+        db.exec('ALTER TABLE auth_users ADD COLUMN can_admin_padel INTEGER NOT NULL DEFAULT 0');
+      }
+    },
+
     // padel: a court booked by one person and split between whoever turned up.
     //
     // Deliberately NOT a contract with gameweeks. Football and padel look alike

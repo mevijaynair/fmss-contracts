@@ -145,7 +145,12 @@ async function start() {
   document.body.classList.toggle('role-player', shownRole === 'player');
   document.body.classList.toggle('role-admin', shownRole === 'admin');
   document.body.classList.toggle('is-view-as', shownRole !== realRole);
-  buildNav(shownRole);
+  // A padel organiser is an ordinary player who also looks after padel. Not
+  // while an admin is previewing the player side: that is a preview of what a
+  // player sees, and showing admin powers inside it would defeat the point.
+  const padelAdmin = !!user?.canAdminPadel && shownRole === realRole;
+  document.body.classList.toggle('role-padel', padelAdmin);
+  buildNav(shownRole, { padel: padelAdmin });
   [store.contracts, store.players] = await Promise.all([api.contracts(), api.players()]);
   // After the roster loads: the strip names the person, and a player id is all
   // the token carries.
@@ -164,7 +169,11 @@ async function start() {
   store.activeContract = defaultContract();
   store.user = user;
 
-  initResults(); initGameday(); initPlayers(); initContributions(); initGameweeks(); initKitty(); initPadel(); initSettings();
+  initResults(); initGameday(); initPlayers(); initContributions(); initGameweeks(); initKitty(); initSettings();
+  // Padel is set up for the admin and for whoever looks after it. An ordinary
+  // member can still open the screen and read it; what they cannot do is
+  // record anything, and the screen itself draws that line.
+  initPadel({ canEdit: realRole === 'admin' || !!user?.canAdminPadel });
   if (user?.role === 'admin') {
     initLogins(); initExternalEvents(); initOpeningBalances(); initFinance();
   }

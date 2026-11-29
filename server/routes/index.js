@@ -63,12 +63,38 @@ function requireAdmin(req) {
   }
 }
 
+/**
+ * Whether this account looks after the padel side.
+ *
+ * Read from the database on every request rather than off the token: a token
+ * lives a week, and somebody handed this today should have it today — and,
+ * more to the point, somebody who should not have it any more should lose it
+ * today rather than next Tuesday.
+ */
+function isPadelAdmin(req) {
+  if (req.user.role === 'admin') return true;
+  if (!req.user.id) return false;
+  return db.prepare('SELECT can_admin_padel c FROM auth_users WHERE id = ? AND is_active = 1')
+    .get(req.user.id)?.c === 1;
+}
+
+/** Gates the padel side: the club admin, or whoever looks after padel. */
+function requirePadelAdmin(req) {
+  if (!isPadelAdmin(req)) {
+    throw Object.assign(new Error('Padel is looked after by the admin and the padel organiser'),
+      { status: 403 });
+  }
+}
+
 // ---- authentication ----
 r.get('/me', wrap((req) => ({
   id: req.user.id,
   role: req.user.role,
   playerId: req.user.playerId,
   email: req.user.email,
+  // Not part of the role, so the client is told separately. It is what puts
+  // Padel in an ordinary player's sidebar and the controls on the screen.
+  canAdminPadel: isPadelAdmin(req),
 })));
 
 // ---- contracts ----
@@ -249,8 +275,14 @@ r.get('/my/ledgers', wrap((req) => {
 }));
 
 r.get('/ledgers', wrap((req) => {
-  // Admin: all/by-contract; Player: scoped to self
-  if (req.user.role === 'player') {
+  // Admin: all/by-contract; Player: scoped to self.
+  //
+  // Whoever looks after padel reads them all, because a padel share comes off a
+  // football balance and he cannot offer somebody an account they do not keep,
+  // or credit one he does not keep himself, without being able to see which is
+  // which. The same figures are already on the standing sheet every member can
+  // open, so this widens what he can do with them, not what he can learn.
+  if (req.user.role === 'player' && !isPadelAdmin(req)) {
     return ledgersRepo.forPlayer(req.user.playerId)
       .filter(l => !req.query.contract || l.contract_id === req.query.contract);
   }
@@ -956,6 +988,12 @@ r.post('/admin/import/results', wrap((req) => {
 // every other thing that moves a balance.
 r.get('/padel', wrap((req) => padelRepo.all({ from: req.query.from, to: req.query.to })));
 r.get('/padel/outstanding', wrap(() => padelRepo.outstanding()));
+// Where everybody stands, for the sheet that goes to the group. Members see it
+// for the same reason they see the football one: it is their own money, and a
+// figure you can only be told is a figure you cannot check. The balances it
+// carries are the ones the standing sheet already shows them.
+r.get('/padel/standing', wrap((req) =>
+  padelRepo.standing({ from: req.query.from, to: req.query.to })));
 r.get('/padel/:id', wrap((req) => {
   const s = padelRepo.get(req.params.id);
   if (!s) throw new Error('Session not found');
@@ -965,19 +1003,19 @@ r.get('/padel/:id', wrap((req) => {
 // are typed, because "so what do I owe you" is the question being answered and
 // seeing the answer only after four people have been charged is backwards.
 r.post('/padel/price', wrap((req) => {
-  requireAdmin(req);
+  requirePadelAdmin(req);
   return padelRepo.price(req.body || {});
 }));
 r.post('/padel', wrap((req) => {
-  requireAdmin(req);
+  requirePadelAdmin(req);
   return padelRepo.save(req.body, { createdBy: req.user.id });
 }));
 r.put('/padel/:id', wrap((req) => {
-  requireAdmin(req);
+  requirePadelAdmin(req);
   return padelRepo.save({ ...req.body, id: req.params.id }, { createdBy: req.user.id });
 }));
 r.delete('/padel/:id', wrap((req) => {
-  requireAdmin(req);
+  requirePadelAdmin(req);
   return padelRepo.remove(req.params.id);
 }));
 // Which balance a share would come off if nobody says otherwise — the one with
@@ -987,7 +1025,7 @@ r.get('/padel-default-contract/:playerId', wrap((req) => {
   // it exists for the entry form, and a route that reads a player id out of
   // the URL and answers about THAT player is one to keep shut unless there is
   // a reason to open it.
-  requireAdmin(req);
+  requirePadelAdmin(req);
   return { contract_id: padelRepo.richestContract(req.params.playerId) };
 }));
 
@@ -1660,6 +1698,13 @@ r.put('/admin/logins/:playerId/active', wrap((req) => {
   requireAdmin(req);
   authUsersRepo.setActive(db, req.params.playerId, !!req.body.active);
   return { ok: true };
+}));
+
+// Hand the padel side to somebody, or take it back. Admin only — this is the
+// one control that widens what another account may do.
+r.put('/admin/logins/:playerId/padel', wrap((req) => {
+  requireAdmin(req);
+  return authUsersRepo.setPadelAdmin(db, req.params.playerId, !!req.body.can_admin_padel);
 }));
 
 // ---- PIN security ----

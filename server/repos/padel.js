@@ -350,6 +350,86 @@ export const padelRepo = {
     return { ok: true };
   },
 
+
+  /**
+   * Where everybody stands on padel — the sheet that gets sent to the group.
+   *
+   * Three different things can be true of one person and they must not be
+   * added together, so they are three columns and never a single "owes":
+   *
+   *   off balances — already settled. Their football credit paid for it and
+   *                  the money is where it should be. Nothing to do.
+   *   paid on the day — already settled, in cash, and never in the app.
+   *   still owed    — the only live number. Cash promised to whoever booked
+   *                   and not yet handed over. This is the chase list.
+   *
+   * A guest can only ever appear in the last two, which is the whole of what
+   * "settled offline, but tracked" means: the club holds none of their money
+   * and has no claim on them, and the sheet still says who owes what.
+   *
+   * The balance shown beside a member is their football credit, because it is
+   * what the next share can come off — the one fact a padel organiser needs
+   * before telling somebody to put it on their account, and the one he would
+   * otherwise have to go and look up on another screen.
+   */
+  standing({ from, to } = {}) {
+    const where = [];
+    const args = [];
+    if (from) { where.push('s.date >= ?'); args.push(from); }
+    if (to) { where.push('s.date <= ?'); args.push(to); }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+    const rows = db.prepare(`
+      SELECT p.player_id, pl.name, COALESCE(pl.player_type, 'regular') AS player_type,
+             COUNT(*) AS sessions,
+             COALESCE(SUM(p.amount), 0) AS total,
+             COALESCE(SUM(CASE WHEN p.settle = 'balance' THEN p.amount ELSE 0 END), 0) AS off_balance,
+             COALESCE(SUM(CASE WHEN p.settle = 'paid' THEN p.amount ELSE 0 END), 0) AS paid_cash,
+             COALESCE(SUM(CASE WHEN p.settle = 'owes' THEN p.amount ELSE 0 END), 0) AS owes,
+             MAX(s.date) AS last_played,
+             SUM(CASE WHEN s.booked_by = p.player_id THEN 1 ELSE 0 END) AS booked
+      FROM padel_players p
+      JOIN padel_sessions s ON s.id = p.session_id
+      JOIN players pl ON pl.id = p.player_id
+      ${clause}
+      GROUP BY p.player_id
+      ORDER BY pl.name`).all(...args);
+
+    // What each of them holds on the football side, which is what a further
+    // share could come off. Read through the ledger so there is one answer to
+    // "what have they got" and this is not a second opinion on it.
+    const people = rows.map((r) => {
+      const ledgers = r.player_type === 'outside' ? [] : (ledgersRepo.forPlayer(r.player_id) || []);
+      return {
+        ...r,
+        total: round2(r.total),
+        off_balance: round2(r.off_balance),
+        paid_cash: round2(r.paid_cash),
+        owes: round2(r.owes),
+        is_guest: r.player_type === 'outside',
+        balances: ledgers.map(l => ({
+          contract_id: l.contract_id, name: contractName(l.contract_id),
+          balance: round2(l.present_balance),
+        })),
+        balance: round2(ledgers.reduce((a, l) => a + (Number(l.present_balance) || 0), 0)),
+      };
+    });
+
+    const sessions = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(court_fee + racket_total), 0) spent
+      FROM padel_sessions s ${clause}`).get(...args);
+
+    return {
+      from: from || null,
+      to: to || null,
+      sessions: sessions.n,
+      spent: round2(sessions.spent),
+      owed: round2(people.reduce((a, p) => a + p.owes, 0)),
+      off_balances: round2(people.reduce((a, p) => a + p.off_balance, 0)),
+      paid_cash: round2(people.reduce((a, p) => a + p.paid_cash, 0)),
+      people,
+    };
+  },
+
   /**
    * What is still owed in cash, by whom, to whom.
    *

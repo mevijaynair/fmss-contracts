@@ -272,6 +272,40 @@ test('a guest is never handed a default balance to charge', () => {
   assert.equal(padelRepo.richestContract('sat_only'), 'sat');
 });
 
+
+test('the standing sheet keeps settled and outstanding apart', () => {
+  const s = padelRepo.save(four({ court_fee: 120, players: [
+    { player_id: 'ali' },
+    { player_id: 'ben', settle: 'balance', contract_id: 'mon' },
+    { player_id: 'chris', settle: 'paid' },
+    { player_id: 'gus', settle: 'owes' },
+  ] }));
+  const d = padelRepo.standing();
+  const by = Object.fromEntries(d.people.map(p => [p.player_id, p]));
+
+  assert.equal(by.ben.off_balance, 30);
+  assert.equal(by.ben.owes, 0, 'a settled share is not also outstanding');
+  assert.equal(by.chris.paid_cash, 30);
+  assert.equal(by.chris.owes, 0);
+  assert.equal(by.gus.owes, 30);
+  assert.equal(by.gus.off_balance, 0, 'a guest never settles off a balance');
+  assert.equal(by.gus.balance, 0, 'and holds no credit to report');
+  assert.equal(by.gus.is_guest, true);
+  assert.equal(by.ali.booked, 1);
+
+  // The three columns account for every share and never double-count one.
+  for (const p of d.people) {
+    assert.equal(r2(p.off_balance + p.paid_cash + p.owes), p.total,
+      `${p.name}'s columns do not add up to their share`);
+  }
+  assert.equal(r2(d.off_balances + d.paid_cash + d.owed), d.spent);
+
+  // The credit beside a member is the one the ledger reports, not a copy.
+  assert.equal(by.ben.balance,
+    r2(ledgersRepo.forPlayer('ben').reduce((a, l) => a + l.present_balance, 0)));
+  padelRepo.remove(s.id);
+});
+
 test.after(() => {
   db.close();
   for (const x of ['', '-wal', '-shm']) { try { rmSync(DB + x); } catch { /* gone */ } }

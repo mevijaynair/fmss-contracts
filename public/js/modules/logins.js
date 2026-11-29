@@ -23,12 +23,19 @@ function render(rows) {
       <td>${r.has_login
         ? (r.is_active ? '<span class="tag tag-paid">Active</span>' : '<span class="tag tag-overdue">Disabled</span>')
         : '—'}</td>
+      <td>${r.has_login
+        ? `<label class="hint" style="display:inline-flex;align-items:center;gap:.35rem;cursor:pointer"
+             title="Looks after padel: can record a session and move the balances it implies. No access to the football ledger, the kitty, the cashier or anybody's PIN.">
+            <input type="checkbox" data-padel="${r.player_id}" ${r.can_admin_padel ? 'checked' : ''}>
+            ${r.can_admin_padel ? 'looks after padel' : 'no'}
+          </label>`
+        : '<span class="hint">—</span>'}</td>
       <td class="row-actions" style="white-space:nowrap;">
         ${r.has_login
           ? `<button class="btn btn-secondary btn-sm" data-reset="${r.player_id}">Reset PIN</button>`
           : `<button class="btn btn-sm" data-create="${r.player_id}">Create login</button>`}
       </td>
-    </tr>`).join('') || '<tr><td colspan="4" class="hint">No players.</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="5" class="hint">No players.</td></tr>';
 
   // subtitle count
   const gen = $('loginsGenerate');
@@ -48,6 +55,18 @@ function render(rows) {
         toast(`New PIN for ${res.name}: ${res.pin}`);
         load();
       } catch (e) { toast(e.message, true); }
+    }));
+  // Handing somebody the padel side. Saved on the tick rather than behind a
+  // Save button, like every other control on this screen, and the row is
+  // reloaded so what is on screen is what the server actually holds.
+  $('loginsTable').querySelectorAll('[data-padel]').forEach(cb =>
+    cb.addEventListener('change', async () => {
+      const on = cb.checked;
+      try {
+        await api.put(`/admin/logins/${cb.dataset.padel}/padel`, { can_admin_padel: on });
+        toast(on ? 'They look after padel now' : 'Padel access removed');
+        load();
+      } catch (e) { cb.checked = !on; toast(e.message, true); }
     }));
   $('loginsTable').querySelectorAll('[data-create]').forEach(b =>
     b.addEventListener('click', async () => {

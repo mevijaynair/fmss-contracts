@@ -103,7 +103,7 @@ const PLAYER_MAY = [
   // is the whole content of it, and it is the players' own money — a member
   // who cannot see the session cannot see the share they are being asked for.
   // Reading only; recording one still moves balances, so that stays admin.
-  'GET /padel', 'GET /padel/:id', 'GET /padel/outstanding',
+  'GET /padel', 'GET /padel/:id', 'GET /padel/outstanding', 'GET /padel/standing',
   // The club's WhatsApp number. Members are meant to have it — it is how a
   // wrong result gets fixed — but it is a real person's phone number, so it
   // is behind the token and nowhere else. Two tests below hold that line.
@@ -139,6 +139,50 @@ test('a player token cannot reach anything not meant for players', async () => {
     if (res.status < 400) reached.push(`${r.method} ${r.path} -> ${res.status}`);
   }
   assert.deepEqual(reached, [], 'a player reached these');
+});
+
+/* Looking after padel is a capability on one account, not a second kind of
+   admin. The whole value of it is the size of the hole it opens, so the test is
+   what it does NOT reach: the same player token, before and after. */
+test('the padel organiser gets padel and nothing else', async () => {
+  const asPadel = (p, init) => fetch(`${BASE}/api${p}`,
+    { ...init, headers: { Authorization: `Bearer ${playerToken}`, 'Content-Type': 'application/json',
+      ...(init?.headers || {}) } });
+
+  // Before: an ordinary player cannot record a session.
+  const before = await asPadel('/padel', { method: 'POST', body: JSON.stringify({ date: '2026-11-29' }) });
+  assert.equal(before.status, 403, 'an ordinary player could record padel');
+
+  db.prepare("UPDATE auth_users SET can_admin_padel = 1 WHERE id = 'au_tp'").run();
+
+  // After: the same token, with no new sign-in, reaches the padel side. A 400
+  // here is the request being wrong, which means it got past the gate.
+  const after = await asPadel('/padel', { method: 'POST', body: JSON.stringify({ date: 'nope' }) });
+  assert.notEqual(after.status, 403, 'the capability did not take effect without a new token');
+  assert.ok(after.status >= 400 && after.status < 500, `unexpected ${after.status}`);
+
+  // And they can now read everybody's balances, because a padel share comes off
+  // one and they cannot offer an account somebody does not keep.
+  const ledgers = await (await asPadel('/ledgers')).json();
+  assert.ok(Array.isArray(ledgers), 'the padel organiser cannot read the ledgers');
+
+  // But nothing else moved. These are the ones that would matter.
+  const shut = [
+    ['POST', '/gameweeks'], ['DELETE', '/gameweeks/x'], ['POST', '/contributions'],
+    ['PUT', '/contracts/mon'], ['POST', '/kitty'], ['GET', '/admin/logins'],
+    ['POST', '/admin/logins/tp/reset'], ['PUT', '/admin/logins/tp/padel'],
+    ['GET', '/admin/backup'], ['POST', '/movements'],
+  ];
+  const reached = [];
+  for (const [method, path] of shut) {
+    const res = await asPadel(path, { method, body: method === 'GET' ? undefined : '{}' });
+    if (res.status !== 403) reached.push(`${method} ${path} -> ${res.status}`);
+  }
+  assert.deepEqual(reached, [], 'the padel organiser reached these');
+
+  db.prepare("UPDATE auth_users SET can_admin_padel = 0 WHERE id = 'au_tp'").run();
+  const revoked = await asPadel('/padel', { method: 'POST', body: JSON.stringify({ date: '2026-11-29' }) });
+  assert.equal(revoked.status, 403, 'taking it away did not take effect until a new token');
 });
 
 test('nothing answers a player with a server error', async () => {

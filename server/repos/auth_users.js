@@ -231,7 +231,8 @@ export const authUsersRepo = {
   // moment it is created — create, reset, or bulk generate.
   listPlayerLogins(db, playersRepo) {
     const logins = db.prepare(
-      `SELECT player_id, is_active FROM auth_users WHERE role = 'player'`
+      `SELECT player_id, is_active, COALESCE(can_admin_padel, 0) AS can_admin_padel
+       FROM auth_users WHERE role = 'player'`
     ).all();
     const byPlayer = Object.fromEntries(logins.map(l => [l.player_id, l]));
     return playersRepo.all()
@@ -243,8 +244,28 @@ export const authUsersRepo = {
           name: p.name,
           has_login: !!l,
           is_active: l ? !!l.is_active : false,
+          can_admin_padel: l ? l.can_admin_padel === 1 : false,
         };
       });
+  },
+
+  /**
+   * Hand somebody the padel side, or take it back.
+   *
+   * A capability on one account, not a second kind of admin: it lets them
+   * record a padel session and move the balances that implies, and nothing
+   * else. Audited, because handing out the power to move other people's money
+   * is exactly the kind of thing that should leave a mark.
+   */
+  setPadelAdmin(db, playerId, on) {
+    const login = this.getPlayerLogin(db, playerId);
+    if (!login) throw new Error('That player has no login yet');
+    db.prepare('UPDATE auth_users SET can_admin_padel = ? WHERE player_id = ?')
+      .run(on ? 1 : 0, playerId);
+    auditLog(db, { player_id: playerId,
+      action: on ? 'padel_admin_granted' : 'padel_admin_revoked',
+      details: { by: 'admin' } });
+    return { player_id: playerId, can_admin_padel: !!on };
   },
 
   // Public: id + name for the login name-picker (no balances, no PINs).

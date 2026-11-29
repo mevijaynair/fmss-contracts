@@ -47,6 +47,15 @@ const PLAYER_NAV = [
 
 export const NAV = ADMIN_NAV;  // Export admin nav by default for compatibility
 
+/** The player nav with Padel slipped in after Results, where the admin has it. */
+const withPadel = (nav) => {
+  const out = nav.slice();
+  const at = out.findIndex(n => n.view === 'results');
+  out.splice(at < 0 ? out.length : at + 1, 0,
+    { view: 'padel', label: 'Padel', title: 'Padel — a court, split between whoever played' });
+  return out;
+};
+
 const I = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
   stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 const ICONS = {
@@ -70,8 +79,13 @@ const ICONS = {
 let current = null;
 let currentNav = ADMIN_NAV;
 
-export function buildNav(role = 'admin') {
-  const items = role === 'player' ? PLAYER_NAV : ADMIN_NAV;
+export function buildNav(role = 'admin', { padel = false } = {}) {
+  // Whoever looks after padel sees Padel in an otherwise ordinary player's
+  // sidebar. It is a capability rather than a role, so it adds one line here
+  // rather than needing a third nav to keep in step with the other two.
+  const items = role === 'player'
+    ? (padel ? withPadel(PLAYER_NAV) : PLAYER_NAV)
+    : ADMIN_NAV;
   // Headings are layout, not destinations — showView looks callers up in here,
   // so they must not end up in it.
   currentNav = items.filter(n => n.view);
